@@ -1,0 +1,23 @@
+services:
+  termocean:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: termocean:latest
+    container_name: termocean
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3080}:3080"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3080"
+      TERM: "xterm-256color"
+      TERMINAL_GUI_TOKEN: "${TERMINAL_GUI_TOKEN:-}"
+    volumes:
+      - termocean-data:/app/data
+      # Optional: mount a host workspace directory into the container shell home
+      # - ./workspace:/home/node/workspace
+
+volumes:
+  termocean-data:

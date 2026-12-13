@@ -1,0 +1,35 @@
+# Dependencies
+node_modules
+client/node_modules
+
+# Build outputs (rebuilt cleanly in client-builder stage)
+client/dist
+dist
+
+# Version control
+.git
+.gitignore
+.jj
+
+# Docker files
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# Local runtime data, logs, secrets, and host service templates
+data
+deploy
+start.sh
+*.log
+*.pid
+npm-debug.log*
+.env
+.env.*
+README.md
+
+# OS / editor noise
+.DS_Store
+.vscode
+.idea
+__pycache__
+*.py[cod]

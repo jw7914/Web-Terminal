@@ -1,6 +1,13 @@
-# TermOcean — Local & Tailscale Web Terminal GUI
+# Web-Terminal
 
-A DigitalOcean-style web terminal control panel for local and Tailscale access, powered by Node.js, Express, `ws`, `node-pty`, and a React + xterm.js frontend.
+A DigitalOcean-inspired web terminal control panel for local and Tailscale access, powered by Node.js, Express, `ws`, `node-pty`, and a React + Tailwind CSS + `xterm.js` frontend.
+
+## Highlights
+
+- **Collapsible Telemetry Sidebar** — Live host OS, Tailscale & local IPs, CPU, memory, disk, and load average metrics alongside one-click `tmux` session discovery and attach.
+- **Dark Console Chrome** — Dark charcoal top bar (`#1b2028`) with a single sidebar toggle, multi-session tabs, split-pane terminal view, inline search, Keys helper menu, ANSI-stripped transcript download, and fullscreen mode.
+- **Real Linux PTYs over WebSockets** — Full interactive shells (`bash` / `tmux`) via `node-pty` with automatic resize, scrollback replay on reconnect, and 30s WebSocket keepalive heartbeats for reverse proxies and Tailscale NATs.
+- **Flexible Deployment** — Run directly on the host with `systemd --user` behind Caddy (`https://terminal.jw7914.com`) or in an isolated container via Docker / Docker Compose.
 
 ## Quick Start
 
@@ -13,7 +20,8 @@ Or run manually:
 
 ```bash
 npm install
-npm run build   # builds client/ if present
+npm --prefix client install
+npm run build
 npm start
 ```
 
@@ -35,6 +43,22 @@ systemctl --user restart terminal-gui.service
 journalctl --user -u terminal-gui.service -f
 ```
 
+## Docker / Docker Compose
+
+Build and run Web-Terminal in a container using the multi-stage [Dockerfile](./Dockerfile) and [docker-compose.yml](./docker-compose.yml):
+
+```bash
+docker compose up -d --build
+```
+
+Customize the published host port or enable token authentication via environment variables:
+
+```bash
+PORT=3081 TERMINAL_GUI_TOKEN=change-me docker compose up -d --build
+```
+
+> **Note:** Running inside Docker spawns isolated **container shells** (as the non-root `node` user in Debian bookworm-slim, with `bash`, `tmux`, `git`, `curl`, `nano`, `vim-tiny`, `procps`, and `iproute2`), whereas the `systemd --user` service (`terminal-gui.service`) runs shells directly on the host (`delljason`). Persistent `/app/data` is stored in the `termocean-data` volume; uncomment the workspace bind mount in `docker-compose.yml` to expose a host directory inside container shells.
+
 ## Configuration (Environment Variables)
 
 | Variable | Default | Description |
@@ -51,6 +75,12 @@ Run the backend with file watching:
 npm run dev
 ```
 
+Run the Vite frontend dev server (proxies `/api` and `/ws` to `127.0.0.1:3080`):
+
+```bash
+npm --prefix client run dev
+```
+
 Run backend automated tests:
 
 ```bash
@@ -62,10 +92,9 @@ npm test
 - `GET /api/health` — Server health & uptime
 - `GET /api/system` — Host OS, Tailscale IP, CPU, memory, disk, and load metrics
 - `GET /api/sessions` — List active & exited PTY sessions
-- `POST /api/sessions` — Create a new shell or tmux-attached PTY session
+- `POST /api/sessions` — Create a new shell or `tmux`-attached PTY session
 - `PATCH /api/sessions/:id` — Rename a session
 - `DELETE /api/sessions/:id` — Kill PTY and remove session
 - `GET /api/sessions/:id/transcript` — Download ANSI-stripped session scrollback (`.txt`)
-- `GET /api/tmux` — Discover existing `tmux` sessions on the host
-- `GET /api/snippets` / `POST /api/snippets` / `DELETE /api/snippets/:id` — Manage persisted Quick Snippets (`data/snippets.json`)
+- `GET /api/tmux` — Discover existing `tmux` sessions
 - `WS /ws/terminal/:id` — Interactive JSON WebSocket PTY bridge (`ready`, `history`, `output`, `exit`, `pong`, `error` / `input`, `resize`, `ping`, `clear`)
