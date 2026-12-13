@@ -1,0 +1,18 @@
+[Unit]
+Description=TermOcean Web Terminal GUI (terminal.jw7914.com)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jasonwu3/terminal-gui
+Environment="NODE_ENV=production"
+Environment="HOST=0.0.0.0"
+Environment="PORT=3080"
+Environment="PATH=/home/jasonwu3/.local/bin:/home/jasonwu3/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/usr/bin/node /home/jasonwu3/terminal-gui/server/index.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
