@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+client/node_modules/
+
+# Build outputs
+client/dist/
+dist/
+
+# Logs & runtime files
+*.log
+*.pid
+npm-debug.log*
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Temporary data & Python cache
+data/*.tmp
+__pycache__/
+*.py[cod]
+
+# OS / editor noise
+.DS_Store
+.vscode/
+.idea/

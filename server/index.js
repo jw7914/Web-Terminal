@@ -1,0 +1,380 @@
+import cors from 'cors';
+import express from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+
+import { PtyManager } from './ptyManager.js';
+import { SnippetsStore } from './snippetsStore.js';
+import { getSystemInfo, getTmuxInfo } from './systemInfo.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+
+const DEFAULT_SNIPPETS_PATH = path.join(ROOT_DIR, 'data', 'snippets.json');
+const DEFAULT_CLIENT_DIST = path.join(ROOT_DIR, 'client', 'dist');
+
+function extractTokenFromRequest(req) {
+  const authHeader = req.headers?.authorization;
+  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  try {
+    const parsed = new URL(req.url, 'http://localhost');
+    const q = parsed.searchParams.get('token');
+    if (q) return q;
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function sanitizeFilename(name) {
+  const cleaned = String(name || 'session')
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'session';
+}
+
+export function createTerminalServer(options = {}) {
+  const startedAt = Date.now();
+  const authToken = options.token ?? process.env.TERMINAL_GUI_TOKEN ?? '';
+  const snippetsPath = options.snippetsPath ?? DEFAULT_SNIPPETS_PATH;
+  const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST;
+  const autoCreateDefault = options.autoCreateDefault ?? true;
+
+  const ptyManager = new PtyManager();
+  const snippetsStore = new SnippetsStore(snippetsPath);
+
+  if (autoCreateDefault && ptyManager.listSessions().length === 0) {
+    try {
+      ptyManager.createSession({ name: 'Console 1' });
+    } catch (err) {
+      console.error('[server] Failed to auto-create default session:', err.message);
+    }
+  }
+
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(cors());
+  app.use(express.json({ limit: '1mb' }));
+
+  // Health endpoint (always accessible for readiness checks)
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+    });
+  });
+
+  // Optional bearer/query token auth for /api/*
+  if (authToken) {
+    app.use('/api', (req, res, next) => {
+      const provided = extractTokenFromRequest(req);
+      if (provided !== authToken) {
+        return res.status(401).json({ error: 'Unauthorized' });
+      }
+      return next();
+    });
+  }
+
+  // System telemetry
+  app.get('/api/system', async (_req, res, next) => {
+    try {
+      const info = await getSystemInfo();
+      res.json(info);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Sessions CRUD
+  app.get('/api/sessions', (_req, res) => {
+    res.json({ sessions: ptyManager.listSessions() });
+  });
+
+  app.post('/api/sessions', (req, res, next) => {
+    try {
+      const { name, cwd, shell, cols, rows, tmuxSession } = req.body || {};
+      const session = ptyManager.createSession({ name, cwd, shell, cols, rows, tmuxSession });
+      res.status(201).json({ session });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/sessions/:id', (req, res, next) => {
+    try {
+      const session = ptyManager.renameSession(req.params.id, req.body?.name);
+      if (!session) {
+        return res.status(404).json({ error: 'Session not found' });
+      }
+      res.json({ session });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/sessions/:id', (req, res) => {
+    const deleted = ptyManager.deleteSession(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/sessions/:id/transcript', (req, res) => {
+    const transcript = ptyManager.getTranscript(req.params.id);
+    if (!transcript) {
+      return res.status(404).json({ error: 'Session not found' });
+    }
+    const filename = `${sanitizeFilename(transcript.name)}-${req.params.id}.txt`;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(transcript.text);
+  });
+
+  // tmux discovery
+  app.get('/api/tmux', async (_req, res, next) => {
+    try {
+      const info = await getTmuxInfo();
+      res.json(info);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Quick snippets CRUD
+  app.get('/api/snippets', (_req, res) => {
+    res.json({ snippets: snippetsStore.list() });
+  });
+
+  app.post('/api/snippets', (req, res, next) => {
+    try {
+      const snippet = snippetsStore.create(req.body || {});
+      res.status(201).json({ snippet });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/snippets/:id', (req, res) => {
+    const removed = snippetsStore.remove(req.params.id);
+    if (!removed) {
+      return res.status(404).json({ error: 'Snippet not found' });
+    }
+    res.json({ ok: true });
+  });
+
+  // Unknown API routes -> JSON 404
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
+  // Static production frontend build (when client/dist exists) + SPA fallback
+  let staticMiddleware = null;
+  app.use((req, res, next) => {
+    if (!fs.existsSync(clientDistDir)) return next();
+    if (!staticMiddleware) {
+      staticMiddleware = express.static(clientDistDir, { index: 'index.html' });
+    }
+    staticMiddleware(req, res, next);
+  });
+
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+      return next();
+    }
+    const indexHtml = path.join(clientDistDir, 'index.html');
+    if (fs.existsSync(indexHtml)) {
+      return res.sendFile(indexHtml);
+    }
+    res.status(200).type('text/plain').send(
+      'TermOcean backend is running. Build client/ (npm run build) to serve the web UI.'
+    );
+  });
+
+  // Central error handler
+  app.use((err, _req, res, _next) => {
+    const status = err?.statusCode || 500;
+    res.status(status).json({ error: err?.message || 'Internal server error' });
+  });
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  // Protocol-level keepalive ping so reverse proxies (Caddy) / Tailscale NATs keep WS open
+  const heartbeatInterval = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      try {
+        ws.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, 30_000);
+  heartbeatInterval.unref();
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url, 'http://localhost').pathname;
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const match = pathname.match(/^\/ws\/terminal\/([a-zA-Z0-9_-]+)$/);
+    if (!match) {
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (authToken) {
+      const provided = extractTokenFromRequest(req);
+      if (provided !== authToken) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+
+    const sessionId = match[1];
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req, sessionId);
+    });
+  });
+
+  wss.on('connection', (ws, _req, sessionId) => {
+    ws.isAlive = true;
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+
+    const attached = ptyManager.attachClient(sessionId, ws);
+    if (!attached) {
+      try {
+        ws.send(JSON.stringify({ type: 'error', message: `Session not found: ${sessionId}` }));
+      } catch {
+        // ignore
+      }
+      ws.close(4404, 'Session not found');
+      return;
+    }
+
+    ws.send(JSON.stringify({ type: 'ready', session: attached.session }));
+    ws.send(JSON.stringify({ type: 'history', data: attached.history }));
+
+    ws.on('message', (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString('utf8'));
+      } catch {
+        ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON message' }));
+        return;
+      }
+
+      if (!msg || typeof msg.type !== 'string') {
+        ws.send(JSON.stringify({ type: 'error', message: 'Missing message type' }));
+        return;
+      }
+
+      switch (msg.type) {
+        case 'input':
+          if (typeof msg.data === 'string') {
+            ptyManager.writeInput(sessionId, msg.data);
+          }
+          break;
+        case 'resize':
+          ptyManager.resize(sessionId, msg.cols, msg.rows);
+          break;
+        case 'ping':
+          ws.send(JSON.stringify({ type: 'pong', ts: msg.ts ?? Date.now() }));
+          break;
+        case 'clear':
+          ptyManager.clearScrollback(sessionId);
+          break;
+        default:
+          ws.send(JSON.stringify({ type: 'error', message: `Unknown message type: ${msg.type}` }));
+          break;
+      }
+    });
+
+    ws.on('close', () => {
+      ptyManager.detachClient(sessionId, ws);
+    });
+
+    ws.on('error', () => {
+      ptyManager.detachClient(sessionId, ws);
+    });
+  });
+
+  async function close() {
+    clearInterval(heartbeatInterval);
+    ptyManager.destroyAll();
+    for (const ws of wss.clients) {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    await new Promise((resolve) => wss.close(() => resolve()));
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  return {
+    app,
+    server,
+    wss,
+    ptyManager,
+    snippetsStore,
+    close,
+  };
+}
+
+// Run standalone when executed directly
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  const host = process.env.HOST || '0.0.0.0';
+  const port = Number(process.env.PORT) || 3080;
+
+  const instance = createTerminalServer();
+  instance.server.listen(port, host, async () => {
+    const sys = await getSystemInfo().catch(() => null);
+    console.log(`[TermOcean] Listening on http://${host}:${port} (engine: ${instance.ptyManager.engine})`);
+    console.log(`[TermOcean] Local:     http://127.0.0.1:${port}`);
+    if (sys?.tailscaleIp) {
+      console.log(`[TermOcean] Tailscale: http://${sys.tailscaleIp}:${port}`);
+    }
+    if (process.env.TERMINAL_GUI_TOKEN) {
+      console.log('[TermOcean] Auth:      TERMINAL_GUI_TOKEN enabled');
+    }
+  });
+
+  let shuttingDown = false;
+  const shutdown = async (sig) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[TermOcean] Received ${sig}, shutting down cleanly...`);
+    try {
+      await instance.close();
+    } finally {
+      process.exit(0);
+    }
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}

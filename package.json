@@ -1,0 +1,20 @@
+{
+  "name": "termocean-terminal-gui",
+  "version": "1.0.0",
+  "description": "DigitalOcean-style local & Tailscale Web Terminal GUI",
+  "private": true,
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "build": "if [ -f client/package.json ]; then npm --prefix client run build; else echo 'client/ not present yet, skipping client build'; fi",
+    "test": "node server/test.mjs"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "node-pty": "^1.1.0",
+    "ws": "^8.18.0"
+  }
+}

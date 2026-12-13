@@ -1,0 +1,66 @@
+[
+  {
+    "id": "sys-overview",
+    "name": "System Overview",
+    "command": "uname -a && uptime && free -h && df -h /",
+    "category": "System",
+    "description": "Kernel, uptime, memory, and root disk usage summary",
+    "autoRun": true
+  },
+  {
+    "id": "ts-status",
+    "name": "Tailscale Status",
+    "command": "tailscale status",
+    "category": "Tailscale",
+    "description": "Show Tailscale mesh peers and connection status",
+    "autoRun": true
+  },
+  {
+    "id": "ts-ip",
+    "name": "Tailscale IPv4",
+    "command": "tailscale ip -4",
+    "category": "Tailscale",
+    "description": "Print this host Tailscale IPv4 address",
+    "autoRun": true
+  },
+  {
+    "id": "net-ports",
+    "name": "Listening Ports",
+    "command": "ss -tulnp",
+    "category": "Network",
+    "description": "List active TCP/UDP listening sockets and processes",
+    "autoRun": true
+  },
+  {
+    "id": "sys-top-cpu",
+    "name": "Top CPU Processes",
+    "command": "ps aux --sort=-%cpu | head -n 15",
+    "category": "System",
+    "description": "Show top 15 processes sorted by CPU usage",
+    "autoRun": true
+  },
+  {
+    "id": "docker-ps",
+    "name": "Docker Containers",
+    "command": "docker ps --format \"table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}\"",
+    "category": "Docker",
+    "description": "List running Docker containers with status and ports",
+    "autoRun": true
+  },
+  {
+    "id": "sys-disk-dirs",
+    "name": "Disk Usage (Current Dir)",
+    "command": "du -h --max-depth=1 2>/dev/null | sort -hr | head -n 15",
+    "category": "System",
+    "description": "Largest subdirectories in current working directory",
+    "autoRun": true
+  },
+  {
+    "id": "sys-journal",
+    "name": "Recent System Logs",
+    "command": "journalctl -n 50 --no-pager",
+    "category": "System",
+    "description": "Insert command to inspect recent systemd journal logs",
+    "autoRun": false
+  }
+]
