@@ -14,7 +14,6 @@ import type {
 import { TERMINAL_THEMES } from './themes';
 import { clamp } from './utils/format';
 import { Sidebar } from './components/Sidebar';
-import { TelemetryHeader } from './components/TelemetryHeader';
 import { ConsoleToolbar } from './components/ConsoleToolbar';
 import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
@@ -24,6 +23,18 @@ import { PasteModal } from './components/PasteModal';
 
 const STORAGE_THEME_KEY = 'termocean_theme';
 const STORAGE_FONT_KEY = 'termocean_font_size';
+const STORAGE_SIDEBAR_KEY = 'termocean_sidebar_open';
+
+function loadSavedSidebarOpen(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_SIDEBAR_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return typeof window !== 'undefined' ? window.innerWidth >= 1024 : true;
+}
 
 function loadSavedTheme(): TerminalThemeId {
   try {
@@ -59,9 +70,7 @@ export const App: React.FC = () => {
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   // Layout & pane state
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
-  );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSavedSidebarOpen);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [splitMode, setSplitMode] = useState(false);
   const [primarySessionId, setPrimarySessionId] = useState<string | null>(null);
@@ -244,13 +253,62 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Re-fit terminals smoothly after layout changes
+  const handleSetSidebarOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setSidebarOpen((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        try {
+          localStorage.setItem(STORAGE_SIDEBAR_KEY, String(resolved));
+        } catch {
+          // ignore
+        }
+        return resolved;
+      });
+    },
+    []
+  );
+
+  const handleToggleSidebar = useCallback(() => {
+    handleSetSidebarOpen((v) => !v);
+  }, [handleSetSidebarOpen]);
+
+  // Global keyboard shortcut: Alt+B or Ctrl+Shift+B toggles sidebar (never hijacks Ctrl+B for tmux)
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isB = e.code === 'KeyB' || e.key.toLowerCase() === 'b';
+      if (!isB) return;
+
+      const isAltB = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+      const isCtrlShiftB = (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey;
+
+      if (isAltB || isCtrlShiftB) {
+        e.preventDefault();
+        handleToggleSidebar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleSidebar]);
+
+  // Re-fit terminals smoothly immediately & after sidebar transition completes
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
       primaryPaneRef.current?.fit();
       secondaryPaneRef.current?.fit();
-    }, 60);
-    return () => window.clearTimeout(t);
+    });
+    const t1 = window.setTimeout(() => {
+      primaryPaneRef.current?.fit();
+      secondaryPaneRef.current?.fit();
+    }, 120);
+    const t2 = window.setTimeout(() => {
+      primaryPaneRef.current?.fit();
+      secondaryPaneRef.current?.fit();
+    }, 240);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
   }, [sidebarOpen, snippetsOpen, splitMode, isFullscreen]);
 
   // Session actions
@@ -530,11 +588,12 @@ export const App: React.FC = () => {
   const secondarySession = sessions.find((s) => s.id === secondarySessionId) ?? null;
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-[#f5f7fb] text-[#031b4e]">
-      {/* Left DigitalOcean Navy Sidebar */}
+    <div className="h-screen w-screen flex overflow-hidden bg-[#0b1220] text-[#031b4e]">
+      {/* Left Collapsible DigitalOcean Navy Sidebar */}
       <Sidebar
         open={sidebarOpen}
-        onCloseMobile={() => setSidebarOpen(false)}
+        onToggleCollapse={handleToggleSidebar}
+        onCloseMobile={() => handleSetSidebarOpen(false)}
         system={system}
         sessions={sessions}
         primarySessionId={primarySessionId}
@@ -544,6 +603,9 @@ export const App: React.FC = () => {
         tmuxLoading={tmuxLoading}
         snippetsOpen={snippetsOpen}
         snippetCount={snippets.length}
+        activeSessionId={activeSessionId}
+        fontSize={fontSize}
+        themeId={themeId}
         onQuickCreateSession={handleQuickCreateSession}
         onOpenNewSessionModal={() => setNewModalOpen(true)}
         onSelectSession={handleSelectSession}
@@ -553,160 +615,149 @@ export const App: React.FC = () => {
         onRefreshTmux={() => void fetchTmux()}
         onAttachTmux={handleAttachTmux}
         onToggleSnippets={() => setSnippetsOpen((v) => !v)}
+        onFontSizeChange={handleFontSizeChange}
+        onThemeChange={handleThemeChange}
+        onDownloadTranscript={handleDownloadTranscript}
       />
 
-      {/* Right Main Workspace */}
+      {/* Right Main Workspace: Single 40px Top Bar + Edge-to-Edge Terminal */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        {/* Top Droplet Resource Telemetry Header */}
-        <TelemetryHeader
-          system={system}
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={() => setSidebarOpen((v) => !v)}
-        />
+        <div
+          ref={consoleCardRef}
+          className={`flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden ${
+            isFullscreen ? 'fixed inset-0 z-50 bg-white' : ''
+          }`}
+        >
+          {/* Single Ultra-Slim Top Bar (40px) */}
+          <ConsoleToolbar
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={handleToggleSidebar}
+            sessions={sessions}
+            primarySessionId={primarySessionId}
+            secondarySessionId={secondarySessionId}
+            splitMode={splitMode}
+            focusedPane={focusedPane}
+            activePaneStatus={activePaneStatus}
+            snippetsOpen={snippetsOpen}
+            isFullscreen={isFullscreen}
+            onSelectSession={handleSelectSession}
+            onQuickCreateSession={handleQuickCreateSession}
+            onRequestDeleteSession={handleRequestDeleteSession}
+            onToggleSplitMode={() => void handleToggleSplitMode()}
+            onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
+            onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
+            onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
+            onCopySelection={async () =>
+              (await getActivePaneHandle()?.copySelection()) ?? false
+            }
+            onPasteClipboard={() => void handlePasteClipboard()}
+            onToggleSnippets={() => setSnippetsOpen((v) => !v)}
+            onToggleFullscreen={() => void handleToggleFullscreen()}
+            onReconnect={() => getActivePaneHandle()?.reconnect()}
+          />
 
-        {/* Optional Error Banner */}
-        {bannerError && (
-          <div className="shrink-0 mx-4 mt-3 px-3.5 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[12px] flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              {bannerError}
-            </span>
-            <button
-              type="button"
-              onClick={() => setBannerError(null)}
-              className="p-0.5 rounded hover:bg-red-100"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+          {/* Optional Inline Error Banner */}
+          {bannerError && (
+            <div className="shrink-0 px-3 py-1.5 bg-red-50 border-b border-red-200 text-red-700 text-[12px] flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {bannerError}
+              </span>
+              <button
+                type="button"
+                onClick={() => setBannerError(null)}
+                className="p-0.5 rounded hover:bg-red-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
-        {/* Console Card + Optional Snippets Drawer */}
-        <div className="flex-1 flex min-h-0 min-w-0">
-          <main className="flex-1 flex flex-col min-w-0 min-h-0 p-3.5">
-            <div
-              ref={consoleCardRef}
-              className={`flex-1 flex flex-col min-h-0 min-w-0 bg-white border border-[#e5e8ed] overflow-hidden shadow-sm ${
-                isFullscreen ? 'fixed inset-0 z-50 rounded-none border-0' : 'rounded-xl'
-              }`}
-            >
-              {/* Console Tabs & Controls Toolbar */}
-              <ConsoleToolbar
-                sessions={sessions}
-                primarySessionId={primarySessionId}
-                secondarySessionId={secondarySessionId}
-                splitMode={splitMode}
-                focusedPane={focusedPane}
-                activePaneStatus={activePaneStatus}
-                activeSessionId={activeSessionId}
-                fontSize={fontSize}
-                themeId={themeId}
-                snippetsOpen={snippetsOpen}
-                isFullscreen={isFullscreen}
-                onSelectSession={handleSelectSession}
-                onQuickCreateSession={handleQuickCreateSession}
-                onRequestDeleteSession={handleRequestDeleteSession}
-                onToggleSplitMode={() => void handleToggleSplitMode()}
-                onFontSizeChange={handleFontSizeChange}
-                onThemeChange={handleThemeChange}
-                onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
-                onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
-                onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
-                onCopySelection={async () =>
-                  (await getActivePaneHandle()?.copySelection()) ?? false
-                }
-                onPasteClipboard={() => void handlePasteClipboard()}
-                onDownloadTranscript={handleDownloadTranscript}
-                onToggleSnippets={() => setSnippetsOpen((v) => !v)}
-                onToggleFullscreen={() => void handleToggleFullscreen()}
-                onReconnect={() => getActivePaneHandle()?.reconnect()}
-              />
-
-              {/* Terminal Viewport Area */}
-              <div className="flex-1 flex min-h-0 min-w-0 relative">
-                {initialLoading ? (
-                  <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-3">
-                    <div className="w-8 h-8 rounded-full border-2 border-[#0069ff] border-t-transparent animate-spin" />
-                    <p className="text-[13px] font-medium">Initializing Web Console...</p>
+          {/* Edge-to-Edge Terminal Viewport + Optional Snippets Drawer */}
+          <div className="flex-1 flex min-h-0 min-w-0">
+            <main className="flex-1 flex min-h-0 min-w-0 relative p-0">
+              {initialLoading ? (
+                <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-3">
+                  <div className="w-8 h-8 rounded-full border-2 border-[#0069ff] border-t-transparent animate-spin" />
+                  <p className="text-[13px] font-medium">Initializing Web Console...</p>
+                </div>
+              ) : !primarySession ? (
+                <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-4 p-6 text-center">
+                  <div className="w-12 h-12 rounded-xl bg-[#0069ff]/15 border border-[#0069ff]/30 flex items-center justify-center text-[#3b9eff]">
+                    <Terminal className="w-6 h-6" />
                   </div>
-                ) : !primarySession ? (
-                  <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-4 p-6 text-center">
-                    <div className="w-12 h-12 rounded-xl bg-[#0069ff]/15 border border-[#0069ff]/30 flex items-center justify-center text-[#3b9eff]">
-                      <Terminal className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <h3 className="text-[15px] font-semibold text-white">
-                        No Active Console Session
-                      </h3>
-                      <p className="text-[12px] text-slate-400 mt-1">
-                        Launch a new shell session to interact with this host.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleQuickCreateSession}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[13px] font-semibold shadow-sm transition-colors"
-                    >
-                      <Plus className="w-4 h-4" />
-                      Launch Console
-                    </button>
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-white">
+                      No Active Console Session
+                    </h3>
+                    <p className="text-[12px] text-slate-400 mt-1">
+                      Launch a new shell session to interact with this host.
+                    </p>
                   </div>
-                ) : (
-                  <div className="flex-1 flex min-h-0 min-w-0 divide-x divide-[#1e2c45]">
-                    {/* Primary (Left) Terminal Pane */}
+                  <button
+                    type="button"
+                    onClick={handleQuickCreateSession}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[13px] font-semibold shadow-sm transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Launch Console
+                  </button>
+                </div>
+              ) : (
+                <div className="flex-1 flex min-h-0 min-w-0 divide-x divide-[#1e2c45]">
+                  {/* Primary (Left) Terminal Pane */}
+                  <TerminalPane
+                    key={primarySession.id}
+                    ref={primaryPaneRef}
+                    sessionId={primarySession.id}
+                    sessionName={primarySession.name}
+                    themeId={themeId}
+                    fontSize={fontSize}
+                    isFocused={!splitMode || focusedPane === 'primary'}
+                    showPaneHeader={splitMode}
+                    paneLabel="Left"
+                    onFocusPane={() => setFocusedPane('primary')}
+                    onStatusChange={handlePaneStatusChange}
+                    onSessionUpdate={handleSessionUpdate}
+                    onSessionExit={handleSessionExit}
+                  />
+
+                  {/* Secondary (Right) Terminal Pane when Split Mode is active */}
+                  {splitMode && secondarySession && (
                     <TerminalPane
-                      key={primarySession.id}
-                      ref={primaryPaneRef}
-                      sessionId={primarySession.id}
-                      sessionName={primarySession.name}
+                      key={`split-${secondarySession.id}`}
+                      ref={secondaryPaneRef}
+                      sessionId={secondarySession.id}
+                      sessionName={secondarySession.name}
                       themeId={themeId}
                       fontSize={fontSize}
-                      isFocused={!splitMode || focusedPane === 'primary'}
-                      showPaneHeader={splitMode}
-                      paneLabel="Left"
-                      onFocusPane={() => setFocusedPane('primary')}
+                      isFocused={focusedPane === 'secondary'}
+                      showPaneHeader={true}
+                      paneLabel="Right"
+                      onFocusPane={() => setFocusedPane('secondary')}
                       onStatusChange={handlePaneStatusChange}
                       onSessionUpdate={handleSessionUpdate}
                       onSessionExit={handleSessionExit}
+                      onClosePane={() => {
+                        setSplitMode(false);
+                        setFocusedPane('primary');
+                      }}
                     />
+                  )}
+                </div>
+              )}
+            </main>
 
-                    {/* Secondary (Right) Terminal Pane when Split Mode is active */}
-                    {splitMode && secondarySession && (
-                      <TerminalPane
-                        key={`split-${secondarySession.id}`}
-                        ref={secondaryPaneRef}
-                        sessionId={secondarySession.id}
-                        sessionName={secondarySession.name}
-                        themeId={themeId}
-                        fontSize={fontSize}
-                        isFocused={focusedPane === 'secondary'}
-                        showPaneHeader={true}
-                        paneLabel="Right"
-                        onFocusPane={() => setFocusedPane('secondary')}
-                        onStatusChange={handlePaneStatusChange}
-                        onSessionUpdate={handleSessionUpdate}
-                        onSessionExit={handleSessionExit}
-                        onClosePane={() => {
-                          setSplitMode(false);
-                          setFocusedPane('primary');
-                        }}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </main>
-
-          {/* Right Quick Snippets Drawer */}
-          <SnippetsDrawer
-            open={snippetsOpen}
-            snippets={snippets}
-            onClose={() => setSnippetsOpen(false)}
-            onRunSnippet={handleRunSnippet}
-            onCreateSnippet={handleCreateSnippet}
-            onDeleteSnippet={handleDeleteSnippet}
-          />
+            {/* Right Quick Snippets Drawer */}
+            <SnippetsDrawer
+              open={snippetsOpen}
+              snippets={snippets}
+              onClose={() => setSnippetsOpen(false)}
+              onRunSnippet={handleRunSnippet}
+              onCreateSnippet={handleCreateSnippet}
+              onDeleteSnippet={handleDeleteSnippet}
+            />
+          </div>
         </div>
       </div>
 

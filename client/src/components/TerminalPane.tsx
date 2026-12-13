@@ -350,6 +350,17 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
         if (ev.type !== 'keydown') return true;
 
+        // Alt+B or Ctrl+Shift+B -> toggle sidebar (never hijack Ctrl+B used by tmux)
+        const isB = ev.code === 'KeyB' || ev.key.toLowerCase() === 'b';
+        if (
+          isB &&
+          ((ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) ||
+            ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey))
+        ) {
+          ev.preventDefault();
+          return false;
+        }
+
         // Ctrl+Shift+F -> toggle in-terminal search
         if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
           ev.preventDefault();
@@ -710,7 +721,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         )}
 
         {/* xterm.js Canvas Mount */}
-        <div className="flex-1 min-h-0 min-w-0 p-2.5 overflow-hidden">
+        <div className="flex-1 min-h-0 min-w-0 px-2 py-1.5 overflow-hidden">
           <div
             ref={containerRef}
             data-testid={`xterm-container-${sessionId}`}

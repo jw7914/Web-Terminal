@@ -43,6 +43,14 @@
   background: #94a3b8;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* xterm viewport refinements */
 .xterm {
   height: 100%;
