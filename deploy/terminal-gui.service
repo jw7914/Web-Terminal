@@ -1,16 +1,27 @@
+# Template systemd user unit for Web-Terminal.
+# Copy to ~/.config/systemd/user/terminal-gui.service and adjust WorkingDirectory,
+# ExecStart, or the Node.js path if your clone is not at %h/Web-Terminal.
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/terminal-gui.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now terminal-gui.service
+
 [Unit]
-Description=TermOcean Web Terminal GUI (terminal.jw7914.com)
+Description=Web-Terminal (Browser-based PTY Console)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/jasonwu3/terminal-gui
+WorkingDirectory=%h/Web-Terminal
 Environment="NODE_ENV=production"
 Environment="HOST=0.0.0.0"
 Environment="PORT=3080"
-Environment="PATH=/home/jasonwu3/.local/bin:/home/jasonwu3/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart=/usr/bin/node /home/jasonwu3/terminal-gui/server/index.js
+# Uncomment to require bearer/query token authentication:
+# Environment="TERMINAL_GUI_TOKEN=change-me"
+Environment="PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/usr/bin/node %h/Web-Terminal/server/index.js
 Restart=always
 RestartSec=3
 

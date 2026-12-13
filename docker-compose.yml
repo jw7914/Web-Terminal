@@ -1,10 +1,10 @@
 services:
-  termocean:
+  web-terminal:
     build:
       context: .
       dockerfile: Dockerfile
-    image: termocean:latest
-    container_name: termocean
+    image: web-terminal:latest
+    container_name: web-terminal
     init: true
     restart: unless-stopped
     ports:
@@ -13,11 +13,12 @@ services:
       HOST: "0.0.0.0"
       PORT: "3080"
       TERM: "xterm-256color"
+      SHELL: "/bin/bash"
       TERMINAL_GUI_TOKEN: "${TERMINAL_GUI_TOKEN:-}"
     volumes:
-      - termocean-data:/app/data
+      - web-terminal-data:/app/data
       # Optional: mount a host workspace directory into the container shell home
       # - ./workspace:/home/node/workspace
 
 volumes:
-  termocean-data:
+  web-terminal-data:
