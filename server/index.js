@@ -50,7 +50,7 @@ export function createTerminalServer(options = {}) {
 
   if (autoCreateDefault && ptyManager.listSessions().length === 0) {
     try {
-      ptyManager.createSession({ name: 'Console 1' });
+      ptyManager.createSession();
     } catch (err) {
       console.error('[server] Failed to auto-create default session:', err.message);
     }

@@ -259,7 +259,7 @@ export const App: React.FC = () => {
         } else if (initialSessions !== null) {
           // Auto-create a fresh session so the user lands directly in a live terminal
           try {
-            const created = await api.createSession({ name: 'Console 1' });
+            const created = await api.createSession({});
             if (!cancelled && isAuthorizedRef.current) {
               setSessions([created]);
               setPrimarySessionId(created.id);
@@ -377,11 +377,16 @@ export const App: React.FC = () => {
     async (input: CreateSessionInput = {}, targetPane?: 'primary' | 'secondary') => {
       setBannerError(null);
       try {
-        const nextNum = sessions.length + 1;
-        const created = await api.createSession({
-          ...input,
-          name: input.name || `Console ${nextNum}`,
-        });
+        const payload: CreateSessionInput = { ...input };
+        if (typeof payload.name === 'string') {
+          const trimmed = payload.name.trim();
+          if (trimmed) {
+            payload.name = trimmed;
+          } else {
+            delete payload.name;
+          }
+        }
+        const created = await api.createSession(payload);
         setSessions((prev) => {
           if (prev.some((s) => s.id === created.id)) return prev;
           return [...prev, created];
@@ -402,7 +407,7 @@ export const App: React.FC = () => {
         throw err;
       }
     },
-    [sessions.length, splitMode, focusedPane]
+    [splitMode, focusedPane]
   );
 
   const handleQuickCreateSession = useCallback(() => {
@@ -827,6 +832,7 @@ export const App: React.FC = () => {
       <NewSessionModal
         open={newModalOpen}
         system={system}
+        sessions={sessions}
         onClose={() => setNewModalOpen(false)}
         onCreate={async (input) => {
           await handleCreateSession(input);

@@ -1,10 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { X, Terminal } from 'lucide-react';
-import type { CreateSessionInput, SystemInfo } from '../types';
+import type { CreateSessionInput, SessionInfo, SystemInfo } from '../types';
+
+function nextAvailableConsoleName(sessions: SessionInfo[]): string {
+  const usedNames = new Set(
+    sessions.map((s) => s.name.trim().toLowerCase())
+  );
+  let n = 1;
+  while (usedNames.has(`console ${n}`)) {
+    n += 1;
+  }
+  return `Console ${n}`;
+}
 
 interface NewSessionModalProps {
   open: boolean;
   system: SystemInfo | null;
+  sessions: SessionInfo[];
   onClose: () => void;
   onCreate: (input: CreateSessionInput) => Promise<void>;
 }
@@ -12,6 +24,7 @@ interface NewSessionModalProps {
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   open,
   system,
+  sessions,
   onClose,
   onCreate,
 }) => {
@@ -31,6 +44,8 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   }, [open, system]);
 
   if (!open) return null;
+
+  const defaultNamePlaceholder = nextAvailableConsoleName(sessions);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,7 +110,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Deploy Watch, Build Logs"
+              placeholder={defaultNamePlaceholder}
               className="w-full px-3 py-2 rounded-md border border-[#e5e8ed] text-[13px] text-[#031b4e] focus:outline-none focus:border-[#0069ff]"
               autoFocus
             />

@@ -94,7 +94,6 @@ export class PtyManager {
   constructor({ maxScrollbackBytes = MAX_SCROLLBACK_BYTES } = {}) {
     this.sessions = new Map();
     this.maxScrollbackBytes = maxScrollbackBytes;
-    this.counter = 0;
   }
 
   get engine() {
@@ -156,6 +155,20 @@ export class PtyManager {
     return record ? this._serialize(record) : null;
   }
 
+  nextAvailableConsoleName() {
+    const usedNames = new Set();
+    for (const record of this.sessions.values()) {
+      if (typeof record.name === 'string') {
+        usedNames.add(record.name.trim().toLowerCase());
+      }
+    }
+    let n = 1;
+    while (usedNames.has(`console ${n}`)) {
+      n += 1;
+    }
+    return `Console ${n}`;
+  }
+
   createSession(options = {}) {
     const cols = clamp(options.cols, 20, 500, 100);
     const rows = clamp(options.rows, 5, 200, 30);
@@ -183,10 +196,10 @@ export class PtyManager {
       shellLabel = file;
     }
 
-    this.counter += 1;
     const id = crypto.randomBytes(6).toString('hex');
     const customName = typeof options.name === 'string' ? options.name.trim() : '';
-    const name = customName || (tmuxSession ? `tmux: ${tmuxSession}` : `Console ${this.counter}`);
+    const name =
+      customName || (tmuxSession ? `tmux: ${tmuxSession}` : this.nextAvailableConsoleName());
 
     const env = { ...process.env };
     delete env.TMUX;

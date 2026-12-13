@@ -359,6 +359,81 @@ async function runTests() {
       assert.equal(delAgain.status, 404);
     });
 
+    await test('Auto-generated Console names pick lowest unused integer and never duplicate after delete or rename', async () => {
+      const namingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-naming-test-'));
+      const namingServer = createTerminalServer({
+        dataDir: namingDir,
+        authRequired: false,
+        autoCreateDefault: false,
+        token: '',
+      });
+      await new Promise((resolve) => namingServer.server.listen(0, '127.0.0.1', resolve));
+      const namingPort = namingServer.server.address().port;
+      const namingBase = `http://127.0.0.1:${namingPort}`;
+
+      const create = async (body = {}) => {
+        const res = await fetch(`${namingBase}/api/sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        assert.equal(res.status, 201);
+        return (await res.json()).session;
+      };
+
+      try {
+        // Exact repro: create Console 1, create Console 2, delete Console 1, create again -> Console 1 (not duplicate Console 2)
+        const s1 = await create();
+        assert.equal(s1.name, 'Console 1');
+
+        const s2 = await create();
+        assert.equal(s2.name, 'Console 2');
+
+        const delRes = await fetch(`${namingBase}/api/sessions/${s1.id}`, { method: 'DELETE' });
+        assert.equal(delRes.status, 200);
+
+        const s3 = await create();
+        assert.equal(s3.name, 'Console 1');
+
+        // Rename another session to "Console 3" and verify next auto-generated name skips Console 3 cleanly
+        const s4 = await create({ name: 'Scratch' });
+        assert.equal(s4.name, 'Scratch');
+
+        const patchRes = await fetch(`${namingBase}/api/sessions/${s4.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Console 3' }),
+        });
+        assert.equal(patchRes.status, 200);
+
+        const s5 = await create();
+        assert.equal(s5.name, 'Console 4');
+
+        // Case-insensitive match check: rename s5 to lowercase "console 5" -> next auto-generated skips 5 (takes 4 since 4 was freed)
+        const patchLowerRes = await fetch(`${namingBase}/api/sessions/${s5.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'console 5' }),
+        });
+        assert.equal(patchLowerRes.status, 200);
+
+        const s6 = await create();
+        assert.equal(s6.name, 'Console 4');
+
+        const s7 = await create();
+        assert.equal(s7.name, 'Console 6');
+
+        // Verify all active session names are unique
+        const listRes = await fetch(`${namingBase}/api/sessions`);
+        const { sessions } = await listRes.json();
+        const normalized = sessions.map((s) => s.name.trim().toLowerCase());
+        assert.equal(new Set(normalized).size, normalized.length);
+      } finally {
+        await namingServer.close();
+        fs.rmSync(namingDir, { recursive: true, force: true });
+      }
+    });
+
     await test('Optional TERMINAL_GUI_TOKEN protects /api/* and /ws/*', async () => {
       const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-token-test-'));
       const authed = createTerminalServer({
