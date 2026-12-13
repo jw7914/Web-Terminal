@@ -592,7 +592,6 @@ export const App: React.FC = () => {
       {/* Left Collapsible DigitalOcean Navy Sidebar */}
       <Sidebar
         open={sidebarOpen}
-        onToggleCollapse={handleToggleSidebar}
         onCloseMobile={() => handleSetSidebarOpen(false)}
         system={system}
         sessions={sessions}

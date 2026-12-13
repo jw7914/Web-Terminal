@@ -11,7 +11,6 @@ import {
   Code2,
   ChevronRight,
   ChevronDown,
-  PanelLeftClose,
   Server,
   Clock,
   Cpu,
@@ -28,7 +27,6 @@ import { basename, formatBytes, formatUptime } from '../utils/format';
 
 interface SidebarProps {
   open: boolean;
-  onToggleCollapse: () => void;
   onCloseMobile: () => void;
   system: SystemInfo | null;
   sessions: SessionInfo[];
@@ -64,7 +62,6 @@ function barColor(pct: number): string {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   open,
-  onToggleCollapse,
   onCloseMobile,
   system,
   sessions,
@@ -161,7 +158,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         <div className="w-[272px] h-full flex flex-col">
           {/* Compact Brand Header (40px tall to align with top bar) */}
-          <div className="h-10 px-3 flex items-center justify-between gap-2 border-b border-white/10 shrink-0">
+          <div className="h-10 px-3 flex items-center gap-2 border-b border-white/10 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-6 h-6 rounded-md bg-[#0069ff] flex items-center justify-center shadow-sm shadow-[#0069ff]/40 shrink-0">
                 <Terminal className="w-3.5 h-3.5 text-white" strokeWidth={2.4} />
@@ -174,17 +171,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 title="Host online"
               />
             </div>
-
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              data-testid="sidebar-collapse-btn"
-              title="Collapse sidebar (Alt+B or Ctrl+Shift+B)"
-              aria-label="Collapse sidebar"
-              className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0"
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
           </div>
 
           {/* Scrollable Middle Sections */}
