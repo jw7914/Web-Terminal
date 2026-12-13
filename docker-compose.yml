@@ -14,6 +14,11 @@ services:
       PORT: "3080"
       TERM: "xterm-256color"
       SHELL: "/bin/bash"
+      AUTH_REQUIRED: "${AUTH_REQUIRED:-true}"
+      AUTH_RP_ID: "${AUTH_RP_ID:-}"
+      AUTH_ORIGIN: "${AUTH_ORIGIN:-}"
+      AUTH_SETUP_TOKEN: "${AUTH_SETUP_TOKEN:-}"
+      AUTH_SESSION_DAYS: "${AUTH_SESSION_DAYS:-7}"
       TERMINAL_GUI_TOKEN: "${TERMINAL_GUI_TOKEN:-}"
     volumes:
       - web-terminal-data:/app/data

@@ -1,9 +1,34 @@
 import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+} from '@simplewebauthn/browser';
+import type {
+  AuthStatus,
   CreateSessionInput,
+  InviteCodeResponse,
+  PasskeyInfo,
   SessionInfo,
   SystemInfo,
   TmuxResponse,
 } from './types';
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 function getAuthToken(): string | null {
   try {
@@ -19,7 +44,15 @@ function getAuthToken(): string | null {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+interface RequestOptions {
+  suppressUnauthorized?: boolean;
+}
+
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  opts?: RequestOptions
+): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -29,7 +62,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    ...init,
+    headers,
+  });
+
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
@@ -38,12 +76,100 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore non-json error body
     }
-    throw new Error(message);
+
+    if (res.status === 401 && !opts?.suppressUnauthorized) {
+      unauthorizedHandler?.();
+    }
+
+    throw new ApiError(message, res.status);
   }
   return (await res.json()) as T;
 }
 
 export const api = {
+  // Passkey Authentication API
+  getAuthStatus: (): Promise<AuthStatus> =>
+    request<AuthStatus>('/api/auth/status', undefined, { suppressUnauthorized: true }),
+
+  getRegisterOptions: (
+    body: { setupCode?: string; name?: string },
+    opts?: RequestOptions
+  ): Promise<{ options: PublicKeyCredentialCreationOptionsJSON; challengeId: string }> =>
+    request<{ options: PublicKeyCredentialCreationOptionsJSON; challengeId: string }>(
+      '/api/auth/register/options',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      opts
+    ),
+
+  verifyRegistration: (
+    body: { response: RegistrationResponseJSON; challengeId: string; name?: string },
+    opts?: RequestOptions
+  ): Promise<{ ok: boolean; passkey: PasskeyInfo }> =>
+    request<{ ok: boolean; passkey: PasskeyInfo }>(
+      '/api/auth/register/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      opts
+    ),
+
+  getLoginOptions: (): Promise<{
+    options: PublicKeyCredentialRequestOptionsJSON;
+    challengeId: string;
+  }> =>
+    request<{
+      options: PublicKeyCredentialRequestOptionsJSON;
+      challengeId: string;
+    }>(
+      '/api/auth/login/options',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+      { suppressUnauthorized: true }
+    ),
+
+  verifyLogin: (body: {
+    response: AuthenticationResponseJSON;
+    challengeId: string;
+  }): Promise<{ ok: boolean; passkey: PasskeyInfo }> =>
+    request<{ ok: boolean; passkey: PasskeyInfo }>(
+      '/api/auth/login/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      { suppressUnauthorized: true }
+    ),
+
+  logout: (): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(
+      '/api/auth/logout',
+      { method: 'POST', body: JSON.stringify({}) },
+      { suppressUnauthorized: true }
+    ),
+
+  getPasskeys: async (): Promise<PasskeyInfo[]> => {
+    const data = await request<{ passkeys: PasskeyInfo[] }>('/api/auth/passkeys');
+    return data.passkeys ?? [];
+  },
+
+  deletePasskey: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(`/api/auth/passkeys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  createInvite: (): Promise<InviteCodeResponse> =>
+    request<InviteCodeResponse>('/api/auth/invite', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  // Core Host & Session API
   getSystem: (): Promise<SystemInfo> => request<SystemInfo>('/api/system'),
 
   getSessions: async (): Promise<SessionInfo[]> => {
@@ -60,10 +186,13 @@ export const api = {
   },
 
   renameSession: async (id: string, name: string): Promise<SessionInfo> => {
-    const data = await request<{ session: SessionInfo }>(`/api/sessions/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ name }),
-    });
+    const data = await request<{ session: SessionInfo }>(
+      `/api/sessions/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }
+    );
     return data.session;
   },
 

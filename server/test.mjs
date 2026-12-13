@@ -3,10 +3,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 
 import { createTerminalServer } from './index.js';
 import { stripAnsi } from './ptyManager.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const AUTH_CLI_PATH = path.join(__dirname, 'authCli.js');
 
 function wait(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -60,6 +65,8 @@ async function runTests() {
   const testTmuxName = `termocean_test_${process.pid}`;
 
   const instance = createTerminalServer({
+    dataDir: tmpDir,
+    authRequired: false,
     snippetsPath,
     autoCreateDefault: true,
     token: '',
@@ -78,7 +85,7 @@ async function runTests() {
     console.log('OK');
   }
 
-  console.log(`Running TermOcean backend tests on ${baseUrl} (engine: ${instance.ptyManager.engine})`);
+  console.log(`Running Web-Terminal backend tests on ${baseUrl} (engine: ${instance.ptyManager.engine})`);
 
   try {
     await test('stripAnsi removes ANSI CSI/OSC sequences cleanly', async () => {
@@ -353,8 +360,10 @@ async function runTests() {
     });
 
     await test('Optional TERMINAL_GUI_TOKEN protects /api/* and /ws/*', async () => {
+      const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-token-test-'));
       const authed = createTerminalServer({
-        snippetsPath: path.join(tmpDir, 'auth-snippets.json'),
+        dataDir: tokenDir,
+        authRequired: false,
         autoCreateDefault: true,
         token: 'super-secret-token',
       });
@@ -397,8 +406,356 @@ async function runTests() {
         ws.close();
       } finally {
         await authed.close();
+        fs.rmSync(tokenDir, { recursive: true, force: true });
       }
     });
+
+    // =========================================================================
+    // Passkey Authentication Suite (AUTH_REQUIRED=true in isolated DATA_DIR)
+    // =========================================================================
+    console.log('\nRunning Passkey Auth security & CLI tests (AUTH_REQUIRED=true)');
+
+    const authDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-passkey-test-'));
+    const passkeyServer = createTerminalServer({
+      dataDir: authDir,
+      authRequired: true,
+      token: '',
+    });
+    await new Promise((resolve) => passkeyServer.server.listen(0, '127.0.0.1', resolve));
+    const pkPort = passkeyServer.server.address().port;
+    const pkBase = `http://127.0.0.1:${pkPort}`;
+    const pkWsBase = `ws://127.0.0.1:${pkPort}`;
+
+    try {
+      await test('Bootstraps auth.json & .setup-code (chmod 0600) and skips auto-spawning idle PTY', async () => {
+        assert.equal(passkeyServer.ptyManager.listSessions().length, 0);
+
+        const authJsonPath = path.join(authDir, 'auth.json');
+        const setupCodePath = path.join(authDir, '.setup-code');
+        assert.ok(fs.existsSync(authJsonPath), 'auth.json should exist');
+        assert.ok(fs.existsSync(setupCodePath), '.setup-code should exist');
+
+        const authMode = fs.statSync(authJsonPath).mode & 0o777;
+        const codeMode = fs.statSync(setupCodePath).mode & 0o777;
+        assert.equal(authMode, 0o600, `Expected auth.json mode 0600, got ${authMode.toString(8)}`);
+        assert.equal(codeMode, 0o600, `Expected .setup-code mode 0600, got ${codeMode.toString(8)}`);
+
+        const setupCode = fs.readFileSync(setupCodePath, 'utf8').trim();
+        assert.match(setupCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+      });
+
+      await test('Unauthenticated /api/system, /api/sessions, /api/tmux, /api/auth/passkeys, and WS all return 401', async () => {
+        for (const ep of ['/api/system', '/api/sessions', '/api/tmux', '/api/snippets', '/api/auth/passkeys']) {
+          const res = await fetch(`${pkBase}${ep}`);
+          assert.equal(res.status, 401, `Expected 401 on GET ${ep}, got ${res.status}`);
+          const body = await res.json();
+          assert.equal(body.error, 'Authentication required');
+        }
+
+        const postSession = await fetch(`${pkBase}/api/sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Blocked' }),
+        });
+        assert.equal(postSession.status, 401);
+
+        const postInvite = await fetch(`${pkBase}/api/auth/invite`, { method: 'POST' });
+        assert.equal(postInvite.status, 401);
+
+        await assert.rejects(
+          () => connectWs(`${pkWsBase}/ws/terminal/fake`),
+          /401/
+        );
+      });
+
+      await test('GET /api/health and GET /api/auth/status are public and resolve RP ID / origin dynamically', async () => {
+        const healthRes = await fetch(`${pkBase}/api/health`);
+        assert.equal(healthRes.status, 200);
+        const health = await healthRes.json();
+        assert.equal(health.ok, true);
+
+        // Direct 127.0.0.1 request -> IPv4 is not a valid WebAuthn RP ID
+        const ipRes = await fetch(`${pkBase}/api/auth/status`);
+        assert.equal(ipRes.status, 200);
+        const ipStatus = await ipRes.json();
+        assert.equal(ipStatus.authRequired, true);
+        assert.equal(ipStatus.authenticated, false);
+        assert.equal(ipStatus.hasPasskeys, false);
+        assert.equal(ipStatus.passkeyCount, 0);
+        assert.equal(ipStatus.rpId, '127.0.0.1');
+        assert.equal(ipStatus.isSecureOrigin, false);
+
+        // Reverse-proxied HTTPS domain -> valid secure WebAuthn origin
+        const proxyRes = await fetch(`${pkBase}/api/auth/status`, {
+          headers: {
+            'X-Forwarded-Proto': 'https',
+            'X-Forwarded-Host': 'terminal.example.com',
+          },
+        });
+        assert.equal(proxyRes.status, 200);
+        const proxyStatus = await proxyRes.json();
+        assert.equal(proxyStatus.rpId, 'terminal.example.com');
+        assert.equal(proxyStatus.origin, 'https://terminal.example.com');
+        assert.equal(proxyStatus.isSecureOrigin, true);
+
+        // Localhost HTTP -> valid secure WebAuthn origin
+        const localRes = await fetch(`${pkBase}/api/auth/status`, {
+          headers: {
+            'X-Forwarded-Host': `localhost:${pkPort}`,
+          },
+        });
+        const localStatus = await localRes.json();
+        assert.equal(localStatus.rpId, 'localhost');
+        assert.equal(localStatus.isSecureOrigin, true);
+      });
+
+      await test('POST /api/auth/login/options returns 400 when no passkeys are registered', async () => {
+        const res = await fetch(`${pkBase}/api/auth/login/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(res.status, 400);
+      });
+
+      await test('POST /api/auth/register/options rejects bad setup code with 403 and accepts valid code', async () => {
+        const badRes = await fetch(`${pkBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ setupCode: 'WRONG-CODE-1234-5678', name: 'Bad' }),
+        });
+        assert.equal(badRes.status, 403);
+
+        const missingRes = await fetch(`${pkBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(missingRes.status, 403);
+
+        const validCode = fs.readFileSync(path.join(authDir, '.setup-code'), 'utf8').trim();
+        const okRes = await fetch(`${pkBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-Proto': 'https',
+            'X-Forwarded-Host': 'terminal.example.com',
+          },
+          body: JSON.stringify({ setupCode: validCode, name: 'Primary Laptop' }),
+        });
+        assert.equal(okRes.status, 200);
+        const body = await okRes.json();
+        assert.ok(body.challengeId && typeof body.challengeId === 'string');
+        assert.ok(body.options && typeof body.options.challenge === 'string');
+        assert.equal(body.options.rp.id, 'terminal.example.com');
+        assert.equal(body.options.rp.name, 'Web-Terminal');
+        assert.equal(body.options.user.name, 'admin');
+      });
+
+      await test('Signed wt_session cookie grants REST + WS access, invite works, and passkey revocation invalidates sessions immediately', async () => {
+        // Seed two synthetic passkeys directly into auth.json to test session signing, WS cookie auth, and revocation
+        const authJsonPath = path.join(authDir, 'auth.json');
+        const state = JSON.parse(fs.readFileSync(authJsonPath, 'utf8'));
+        const now = new Date().toISOString();
+        state.passkeys = [
+          {
+            id: 'cred-primary-test-1',
+            publicKey: Buffer.from('fake-pubkey-1').toString('base64url'),
+            counter: 0,
+            transports: ['internal'],
+            deviceType: 'multiDevice',
+            backedUp: true,
+            name: 'Primary Laptop',
+            createdAt: now,
+            lastUsedAt: now,
+          },
+          {
+            id: 'cred-backup-test-2',
+            publicKey: Buffer.from('fake-pubkey-2').toString('base64url'),
+            counter: 0,
+            transports: ['usb'],
+            deviceType: 'singleDevice',
+            backedUp: false,
+            name: 'Backup Key',
+            createdAt: now,
+            lastUsedAt: now,
+          },
+        ];
+        state.setupCode = null;
+        fs.writeFileSync(authJsonPath, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+
+        const primaryToken = passkeyServer.authManager.createSessionToken({
+          passkeyId: 'cred-primary-test-1',
+          passkeyName: 'Primary Laptop',
+        });
+        const backupToken = passkeyServer.authManager.createSessionToken({
+          passkeyId: 'cred-backup-test-2',
+          passkeyName: 'Backup Key',
+        });
+        const primaryCookie = `wt_session=${primaryToken}`;
+        const backupCookie = `wt_session=${backupToken}`;
+
+        // Verify authenticated status reflects current passkey
+        const statusRes = await fetch(`${pkBase}/api/auth/status`, {
+          headers: { Cookie: primaryCookie },
+        });
+        assert.equal(statusRes.status, 200);
+        const status = await statusRes.json();
+        assert.equal(status.authenticated, true);
+        assert.equal(status.hasPasskeys, true);
+        assert.equal(status.passkeyCount, 2);
+        assert.equal(status.currentPasskeyId, 'cred-primary-test-1');
+        assert.equal(status.currentPasskeyName, 'Primary Laptop');
+
+        // REST endpoints succeed with wt_session cookie
+        const sysRes = await fetch(`${pkBase}/api/system`, {
+          headers: { Cookie: primaryCookie },
+        });
+        assert.equal(sysRes.status, 200);
+
+        const createSessRes = await fetch(`${pkBase}/api/sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: primaryCookie },
+          body: JSON.stringify({ name: 'Authed Console' }),
+        });
+        assert.equal(createSessRes.status, 201);
+        const { session: authedSession } = await createSessRes.json();
+
+        // WS succeeds with wt_session cookie
+        const { ws } = await connectWs(`${pkWsBase}/ws/terminal/${authedSession.id}`, {
+          Cookie: primaryCookie,
+        });
+        await ws.waitFor((m) => m.type === 'ready', 3000, 'cookie-authed ws ready');
+        ws.close();
+
+        // Tampered session cookie is rejected
+        const tamperedRes = await fetch(`${pkBase}/api/sessions`, {
+          headers: { Cookie: `wt_session=${primaryToken}tampered` },
+        });
+        assert.equal(tamperedRes.status, 401);
+
+        // Unauthenticated register/options rejected with 401 when passkeys exist
+        const unauthReg = await fetch(`${pkBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(unauthReg.status, 401);
+
+        // POST /api/auth/invite creates 15-min code that lets an unauthenticated device request register/options
+        const inviteRes = await fetch(`${pkBase}/api/auth/invite`, {
+          method: 'POST',
+          headers: { Cookie: primaryCookie },
+        });
+        assert.equal(inviteRes.status, 200);
+        const { code: inviteCode, expiresAt } = await inviteRes.json();
+        assert.match(inviteCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+        assert.ok(Date.parse(expiresAt) > Date.now());
+
+        const inviteRegRes = await fetch(`${pkBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-Proto': 'https',
+            'X-Forwarded-Host': 'terminal.example.com',
+          },
+          body: JSON.stringify({ setupCode: inviteCode, name: 'Phone' }),
+        });
+        assert.equal(inviteRegRes.status, 200);
+        const inviteRegBody = await inviteRegRes.json();
+        assert.equal(inviteRegBody.options.excludeCredentials.length, 2);
+
+        // Backup passkey cookie works before revocation
+        const beforeRevoke = await fetch(`${pkBase}/api/sessions`, {
+          headers: { Cookie: backupCookie },
+        });
+        assert.equal(beforeRevoke.status, 200);
+
+        // Revoke Backup Key via DELETE /api/auth/passkeys/:id
+        const delRes = await fetch(`${pkBase}/api/auth/passkeys/cred-backup-test-2`, {
+          method: 'DELETE',
+          headers: { Cookie: primaryCookie },
+        });
+        assert.equal(delRes.status, 200);
+
+        // Backup Key session cookie is IMMEDIATELY invalidated on REST and WS!
+        const afterRevokeRest = await fetch(`${pkBase}/api/sessions`, {
+          headers: { Cookie: backupCookie },
+        });
+        assert.equal(afterRevokeRest.status, 401);
+
+        await assert.rejects(
+          () => connectWs(`${pkWsBase}/ws/terminal/${authedSession.id}`, { Cookie: backupCookie }),
+          /401/
+        );
+
+        // Refuses to delete the last remaining passkey
+        const delLast = await fetch(`${pkBase}/api/auth/passkeys/cred-primary-test-1`, {
+          method: 'DELETE',
+          headers: { Cookie: primaryCookie },
+        });
+        assert.equal(delLast.status, 400);
+        const delLastBody = await delLast.json();
+        assert.equal(delLastBody.error, 'Cannot delete the last remaining passkey');
+
+        // POST /api/auth/logout clears wt_session cookie
+        const logoutRes = await fetch(`${pkBase}/api/auth/logout`, {
+          method: 'POST',
+          headers: { Cookie: primaryCookie },
+        });
+        assert.equal(logoutRes.status, 200);
+        const setCookie = logoutRes.headers.get('set-cookie') || '';
+        assert.ok(setCookie.includes('wt_session=;') && setCookie.includes('Max-Age=0'));
+
+        // authCli.js status, invite, and reset work via DATA_DIR and sync immediately to running server
+        const cliEnv = { ...process.env, DATA_DIR: authDir };
+        const statusOut = execFileSync(process.execPath, [AUTH_CLI_PATH, 'status'], {
+          env: cliEnv,
+          encoding: 'utf8',
+        });
+        assert.ok(statusOut.includes('Primary Laptop'));
+
+        const inviteOut = execFileSync(process.execPath, [AUTH_CLI_PATH, 'invite'], {
+          env: cliEnv,
+          encoding: 'utf8',
+        });
+        const cliInviteMatch = inviteOut.match(/[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}/);
+        assert.ok(cliInviteMatch, 'Expected CLI invite output to contain a setup code');
+        const cliInviteReg = await fetch(`${pkBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ setupCode: cliInviteMatch[0] }),
+        });
+        assert.equal(cliInviteReg.status, 200);
+
+        const resetOut = execFileSync(process.execPath, [AUTH_CLI_PATH, 'reset'], {
+          env: cliEnv,
+          encoding: 'utf8',
+        });
+        const resetCodeMatch = resetOut.match(/[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}/);
+        assert.ok(resetCodeMatch, 'Expected CLI reset output to contain a fresh bootstrap code');
+
+        // After reset, primaryCookie is immediately invalidated and hasPasskeys is false!
+        const postResetSess = await fetch(`${pkBase}/api/sessions`, {
+          headers: { Cookie: primaryCookie },
+        });
+        assert.equal(postResetSess.status, 401);
+
+        const postResetStatus = await (await fetch(`${pkBase}/api/auth/status`)).json();
+        assert.equal(postResetStatus.hasPasskeys, false);
+        assert.equal(postResetStatus.passkeyCount, 0);
+
+        const postResetReg = await fetch(`${pkBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ setupCode: resetCodeMatch[0] }),
+        });
+        assert.equal(postResetReg.status, 200);
+      });
+    } finally {
+      await passkeyServer.close();
+      fs.rmSync(authDir, { recursive: true, force: true });
+    }
 
     console.log(`\nAll ${passed} backend tests passed!`);
   } finally {

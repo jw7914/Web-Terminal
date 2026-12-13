@@ -18,6 +18,8 @@ import {
   Palette,
   Minus,
   Download,
+  KeyRound,
+  LogOut,
 } from 'lucide-react';
 import { TERMINAL_THEME_LIST } from '../themes';
 import type { SessionInfo, SystemInfo, TerminalThemeId, TmuxResponse } from '../types';
@@ -47,6 +49,9 @@ interface SidebarProps {
   onFontSizeChange: (delta: number) => void;
   onThemeChange: (themeId: TerminalThemeId) => void;
   onDownloadTranscript: () => void;
+  authRequired?: boolean;
+  onOpenPasskeysModal?: () => void;
+  onSignOut?: () => void;
 }
 
 function barColor(pct: number): string {
@@ -79,6 +84,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onFontSizeChange,
   onThemeChange,
   onDownloadTranscript,
+  authRequired = false,
+  onOpenPasskeysModal,
+  onSignOut,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
@@ -625,6 +633,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>Transcript</span>
               </button>
             </div>
+
+            {authRequired && (
+              <div className="flex items-center gap-1.5 pt-1.5 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={onOpenPasskeysModal}
+                  data-testid="sidebar-passkeys-btn"
+                  title="Manage registered passkeys & device invites"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-[11.5px] font-medium text-slate-200 hover:text-white transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#3b9eff]" />
+                  <span>Passkeys</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  data-testid="sidebar-signout-btn"
+                  title="Sign out of Terminal"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-red-500/20 border border-white/10 hover:border-red-400/35 text-[11.5px] font-medium text-slate-200 hover:text-red-200 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            )}
 
             {system && (
               <div className="px-0.5 flex items-center justify-between text-[9.5px] text-slate-400/85 font-mono">

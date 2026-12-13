@@ -58,6 +58,7 @@ interface TerminalPaneProps {
   onSessionUpdate?: (session: SessionInfo) => void;
   onSessionExit?: (sessionId: string, exitCode: number | null) => void;
   onClosePane?: () => void;
+  onUnauthorized?: () => void;
 }
 
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
@@ -75,6 +76,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       onSessionUpdate,
       onSessionExit,
       onClosePane,
+      onUnauthorized,
     },
     ref
   ) => {
@@ -94,9 +96,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const onStatusChangeRef = useRef(onStatusChange);
     const onSessionUpdateRef = useRef(onSessionUpdate);
     const onSessionExitRef = useRef(onSessionExit);
+    const onUnauthorizedRef = useRef(onUnauthorized);
     onStatusChangeRef.current = onStatusChange;
     onSessionUpdateRef.current = onSessionUpdate;
     onSessionExitRef.current = onSessionExit;
+    onUnauthorizedRef.current = onUnauthorized;
 
     const statusRef = useRef<PaneStatus>({
       connectionState: 'connecting',
@@ -288,11 +292,17 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         // onclose handles reconnect backoff
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (unmountedRef.current || wsRef.current !== ws) return;
         if (pingTimerRef.current !== null) {
           window.clearInterval(pingTimerRef.current);
           pingTimerRef.current = null;
+        }
+
+        if (event.code === 4401 || event.code === 1008) {
+          emitStatus({ connectionState: 'disconnected', latencyMs: null });
+          onUnauthorizedRef.current?.();
+          return;
         }
 
         if (exitedRef.current) {

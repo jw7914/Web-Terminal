@@ -83,3 +83,30 @@ export interface CreateSessionInput {
   rows?: number;
   tmuxSession?: string;
 }
+
+export interface AuthStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+  hasPasskeys: boolean;
+  rpId: string;
+  origin: string;
+  isSecureOrigin: boolean;
+  passkeyCount: number;
+  currentPasskeyId?: string;
+  currentPasskeyName?: string;
+}
+
+export interface PasskeyInfo {
+  id: string;
+  name: string;
+  createdAt: string | number;
+  lastUsedAt: string | number | null;
+  deviceType?: string;
+  backedUp?: boolean;
+  transports?: string[];
+}
+
+export interface InviteCodeResponse {
+  code: string;
+  expiresAt: string | number;
+}

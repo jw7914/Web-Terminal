@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Terminal, Plus, AlertCircle, X } from 'lucide-react';
-import { api } from './api';
+import { Terminal, Plus, AlertCircle, X, RefreshCw } from 'lucide-react';
+import { api, setUnauthorizedHandler } from './api';
 import type {
+  AuthStatus,
   CreateSessionInput,
   PaneStatus,
   SessionInfo,
@@ -17,6 +18,8 @@ import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane
 import { NewSessionModal } from './components/NewSessionModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PasteModal } from './components/PasteModal';
+import { AuthGate } from './components/AuthGate';
+import { PasskeysModal } from './components/PasskeysModal';
 
 const STORAGE_THEME_KEY = 'termocean_theme';
 const STORAGE_FONT_KEY = 'termocean_font_size';
@@ -57,6 +60,11 @@ function loadSavedFontSize(): number {
 }
 
 export const App: React.FC = () => {
+  // Authentication state
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoadError, setAuthLoadError] = useState<string | null>(null);
+
   // Core server data
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -84,12 +92,19 @@ export const App: React.FC = () => {
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [confirmDeleteSession, setConfirmDeleteSession] = useState<SessionInfo | null>(null);
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
+  const [passkeysModalOpen, setPasskeysModalOpen] = useState(false);
 
   // Refs
   const primaryPaneRef = useRef<TerminalPaneHandle>(null);
   const secondaryPaneRef = useRef<TerminalPaneHandle>(null);
   const consoleCardRef = useRef<HTMLDivElement>(null);
   const bootstrappedRef = useRef(false);
+  const isAuthorizedRef = useRef(false);
+  const handlingUnauthorizedRef = useRef(false);
+
+  const isAuthorized =
+    authStatus !== null && (!authStatus.authRequired || authStatus.authenticated);
+  isAuthorizedRef.current = isAuthorized;
 
   const activeSessionId =
     splitMode && focusedPane === 'secondary' && secondarySessionId
@@ -127,23 +142,99 @@ export const App: React.FC = () => {
     });
   };
 
+  // Auth status loader
+  const refreshAuthStatus = useCallback(async (showSpinner = false) => {
+    if (showSpinner) {
+      setAuthLoading(true);
+    }
+    setAuthLoadError(null);
+    try {
+      const status = await api.getAuthStatus();
+      setAuthStatus(status);
+      return status;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach Terminal server';
+      setAuthLoadError(msg);
+      return null;
+    } finally {
+      if (showSpinner) {
+        setAuthLoading(false);
+      }
+    }
+  }, []);
+
+  const resetTerminalState = useCallback(() => {
+    bootstrappedRef.current = false;
+    setInitialLoading(true);
+    setBannerError(null);
+    setSessions([]);
+    setPrimarySessionId(null);
+    setSecondarySessionId(null);
+    setSplitMode(false);
+    setFocusedPane('primary');
+    setPaneStatuses({});
+    setNewModalOpen(false);
+    setConfirmDeleteSession(null);
+    setPasteModalOpen(false);
+    setPasskeysModalOpen(false);
+  }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    if (!isAuthorizedRef.current || handlingUnauthorizedRef.current) return;
+    handlingUnauthorizedRef.current = true;
+    resetTerminalState();
+    setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+    void refreshAuthStatus(false).finally(() => {
+      handlingUnauthorizedRef.current = false;
+    });
+  }, [resetTerminalState, refreshAuthStatus]);
+
+  const handleAuthenticated = useCallback(async () => {
+    handlingUnauthorizedRef.current = false;
+    bootstrappedRef.current = false;
+    setInitialLoading(true);
+    await refreshAuthStatus(false);
+  }, [refreshAuthStatus]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Proceed to local sign-out state even if session already expired
+    }
+    resetTerminalState();
+    setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+    await refreshAuthStatus(false);
+  }, [resetTerminalState, refreshAuthStatus]);
+
+  // Register global 401 handler
+  useEffect(() => {
+    setUnauthorizedHandler(handleUnauthorized);
+    return () => setUnauthorizedHandler(null);
+  }, [handleUnauthorized]);
+
+  // Step 1: Check auth status before any protected API calls
+  useEffect(() => {
+    void refreshAuthStatus(true);
+  }, [refreshAuthStatus]);
+
   // Data fetchers
   const fetchSystem = useCallback(async () => {
     try {
       const data = await api.getSystem();
       setSystem(data);
     } catch {
-      // Transient polling error ignored
+      // Transient polling error ignored (401 handled globally)
     }
   }, []);
 
-  const fetchSessions = useCallback(async (): Promise<SessionInfo[]> => {
+  const fetchSessions = useCallback(async (): Promise<SessionInfo[] | null> => {
     try {
       const list = await api.getSessions();
       setSessions(list);
       return list;
     } catch {
-      return [];
+      return null;
     }
   }, []);
 
@@ -159,12 +250,14 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Bootstrap once on mount
+  // Step 2: Bootstrap host & sessions once authorized
   useEffect(() => {
+    if (!isAuthorized) return;
     if (bootstrappedRef.current) return;
     bootstrappedRef.current = true;
 
     let cancelled = false;
+    setInitialLoading(true);
     (async () => {
       try {
         const [, initialSessions] = await Promise.all([
@@ -173,22 +266,22 @@ export const App: React.FC = () => {
           fetchTmux(),
         ]);
 
-        if (cancelled) return;
+        if (cancelled || !isAuthorizedRef.current) return;
 
-        if (initialSessions.length > 0) {
+        if (initialSessions && initialSessions.length > 0) {
           const preferred =
             initialSessions.find((s) => s.status === 'running') ?? initialSessions[0];
           setPrimarySessionId(preferred.id);
-        } else {
+        } else if (initialSessions !== null) {
           // Auto-create a fresh session so the user lands directly in a live terminal
           try {
             const created = await api.createSession({ name: 'Console 1' });
-            if (!cancelled) {
+            if (!cancelled && isAuthorizedRef.current) {
               setSessions([created]);
               setPrimarySessionId(created.id);
             }
           } catch (err) {
-            if (!cancelled) {
+            if (!cancelled && isAuthorizedRef.current) {
               setBannerError(
                 err instanceof Error ? err.message : 'Unable to start initial terminal session'
               );
@@ -203,18 +296,20 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [fetchSystem, fetchSessions, fetchTmux]);
+  }, [isAuthorized, fetchSystem, fetchSessions, fetchTmux]);
 
-  // Poll telemetry every 3 seconds
+  // Poll telemetry every 3 seconds when authorized
   useEffect(() => {
+    if (!isAuthorized) return;
     const id = window.setInterval(() => {
       void fetchSystem();
     }, 3000);
     return () => window.clearInterval(id);
-  }, [fetchSystem]);
+  }, [isAuthorized, fetchSystem]);
 
-  // Poll sessions every 8 seconds & tmux every 15 seconds
+  // Poll sessions every 8 seconds & tmux every 15 seconds when authorized
   useEffect(() => {
+    if (!isAuthorized) return;
     const sessTimer = window.setInterval(() => {
       void fetchSessions();
     }, 8000);
@@ -225,7 +320,7 @@ export const App: React.FC = () => {
       window.clearInterval(sessTimer);
       window.clearInterval(tmuxTimer);
     };
-  }, [fetchSessions, fetchTmux]);
+  }, [isAuthorized, fetchSessions, fetchTmux]);
 
   // Sync browser fullscreen events
   useEffect(() => {
@@ -259,6 +354,7 @@ export const App: React.FC = () => {
 
   // Global keyboard shortcut: Alt+B or Ctrl+Shift+B toggles sidebar (never hijacks Ctrl+B for tmux)
   useEffect(() => {
+    if (!isAuthorized) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const isB = e.code === 'KeyB' || e.key.toLowerCase() === 'b';
       if (!isB) return;
@@ -273,7 +369,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleSidebar]);
+  }, [isAuthorized, handleToggleSidebar]);
 
   // Re-fit terminals smoothly immediately & after sidebar transition completes
   useEffect(() => {
@@ -547,6 +643,56 @@ export const App: React.FC = () => {
   const primarySession = sessions.find((s) => s.id === primarySessionId) ?? null;
   const secondarySession = sessions.find((s) => s.id === secondarySessionId) ?? null;
 
+  // Minimal dark loading screen while checking auth status
+  if (authLoading) {
+    return (
+      <div
+        data-testid="auth-loading"
+        className="h-screen w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] gap-3.5"
+      >
+        <div className="w-10 h-10 rounded-xl bg-[#0069ff] flex items-center justify-center shadow-lg shadow-[#0069ff]/35">
+          <Terminal className="w-5 h-5 text-white" strokeWidth={2.4} />
+        </div>
+        <div className="flex items-center gap-2 text-[13px] text-[#94a3b8]">
+          <span className="w-3.5 h-3.5 rounded-full border-2 border-[#0069ff] border-t-transparent animate-spin" />
+          <span>Checking session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Network/server error while fetching initial auth status
+  if (!authStatus) {
+    return (
+      <div className="h-screen w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] p-6">
+        <div className="w-full max-w-sm rounded-2xl bg-[#1b2028] border border-[#2d3540] p-6 text-center space-y-4 shadow-2xl">
+          <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-[15px] font-semibold text-[#f1f5f9]">Unable to Connect</h2>
+            <p className="text-[12.5px] text-[#94a3b8] mt-1">
+              {authLoadError || 'Could not verify authentication status with the server.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshAuthStatus(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] text-white text-[13px] font-semibold transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Passkey Authentication Gate
+  if (authStatus.authRequired && !authStatus.authenticated) {
+    return <AuthGate status={authStatus} onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[#0b1220] text-[#031b4e]">
       {/* Left Collapsible DigitalOcean Navy Sidebar */}
@@ -574,6 +720,9 @@ export const App: React.FC = () => {
         onFontSizeChange={handleFontSizeChange}
         onThemeChange={handleThemeChange}
         onDownloadTranscript={handleDownloadTranscript}
+        authRequired={authStatus.authRequired}
+        onOpenPasskeysModal={() => setPasskeysModalOpen(true)}
+        onSignOut={() => void handleSignOut()}
       />
 
       {/* Right Main Workspace: Single 40px Top Bar + Edge-to-Edge Terminal */}
@@ -673,6 +822,7 @@ export const App: React.FC = () => {
                     onStatusChange={handlePaneStatusChange}
                     onSessionUpdate={handleSessionUpdate}
                     onSessionExit={handleSessionExit}
+                    onUnauthorized={handleUnauthorized}
                   />
 
                   {/* Secondary (Right) Terminal Pane when Split Mode is active */}
@@ -691,6 +841,7 @@ export const App: React.FC = () => {
                       onStatusChange={handlePaneStatusChange}
                       onSessionUpdate={handleSessionUpdate}
                       onSessionExit={handleSessionExit}
+                      onUnauthorized={handleUnauthorized}
                       onClosePane={() => {
                         setSplitMode(false);
                         setFocusedPane('primary');
@@ -737,6 +888,17 @@ export const App: React.FC = () => {
         onClose={() => setPasteModalOpen(false)}
         onPaste={(text) => getActivePaneHandle()?.sendInput(text)}
       />
+
+      {authStatus.authRequired && (
+        <PasskeysModal
+          open={passkeysModalOpen}
+          authStatus={authStatus}
+          onClose={() => setPasskeysModalOpen(false)}
+          onPasskeysChanged={async () => {
+            await refreshAuthStatus(false);
+          }}
+        />
+      )}
     </div>
   );
 };

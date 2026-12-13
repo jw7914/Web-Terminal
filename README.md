@@ -13,7 +13,8 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 - **Terminal Themes & Font Sizing** — Customize color themes and adjust font size directly in the UI.
 - **In-Terminal Search** — Search live scrollback output inside any terminal pane.
 - **Transcript `.txt` Export** — Download ANSI-stripped plain-text transcripts of any session.
-- **Optional Token Auth** — Protect `/api/*` and `/ws/*` endpoints with a shared bearer or query token (`TERMINAL_GUI_TOKEN`).
+- **Passkey Authentication (WebAuthn / FIDO2)** — Mandatory passkey sign-in enabled by default with signed `HttpOnly` session cookies (`wt_session`), multi-device passkey management, single-use invite codes, and CLI lockout recovery.
+- **Optional Automation Token Auth** — Also supports a shared bearer or query token (`TERMINAL_GUI_TOKEN`) for scripts and automated tooling.
 
 ## Quick Start — Docker Compose
 
@@ -77,6 +78,73 @@ Run the backend test suite:
 npm test
 ```
 
+## Passkey Authentication & Recovery
+
+Web-Terminal protects all `/api/*` and `/ws/terminal/*` endpoints with **Passkey (WebAuthn / FIDO2) authentication** by default (`AUTH_REQUIRED=true`). Credentials and session signing keys are persisted locally in `<DATA_DIR>/auth.json` (`0600` permissions).
+
+> **Browser requirement:** WebAuthn passkeys require a secure context on a domain name (`https://terminal.example.com`) or `http://localhost:<port>`. Accessing over a raw HTTP IP address (e.g. `http://192.168.1.10:3080`) will not allow passkey registration—place an HTTPS reverse proxy such as Caddy in front for remote access.
+
+### First-Time Setup
+
+1. Start Web-Terminal (`npm start` or `docker compose up -d`). When no passkeys are registered yet, the server generates a one-time setup code (format `XXXX-XXXX-XXXX-XXXX`), prints it in the startup logs, and writes it to `data/.setup-code` (`0600`).
+2. Read the setup code from logs or the file (or run `npm run auth:setup-code`):
+
+   ```bash
+   # Local / systemd
+   cat data/.setup-code
+   # or: npm run auth:setup-code
+
+   # Docker Compose
+   docker compose logs web-terminal
+   # or: docker compose exec web-terminal npm run auth:setup-code
+   ```
+
+3. Open Web-Terminal in your browser, enter the one-time setup code and an optional device name, and click **Register Passkey**.
+4. As soon as your first passkey is registered, `data/.setup-code` is automatically deleted and future visits prompt directly for passkey sign-in.
+
+### Adding Additional Devices
+
+You can enroll additional passkeys (laptop, phone, hardware security key) in two ways:
+
+- **From an already signed-in browser:** Open **Passkeys** in the sidebar footer and either click **Add Passkey (This Device)** or click **Generate Device Invite Code** to create a 15-minute single-use code for another device.
+- **From the server CLI:** Generate a 15-minute single-use invite code directly on the host or container:
+
+  ```bash
+  # Local
+  npm run auth:invite
+
+  # Docker Compose
+  docker compose exec web-terminal npm run auth:invite
+  ```
+
+  On the new device's sign-in screen, choose **Have an invite code? Register this device**, enter the invite code, and register the passkey.
+
+### Emergency Lockout Recovery
+
+If you lose access to all registered passkeys, reset authentication from the host or container shell. This clears all registered passkeys, immediately invalidates existing session cookies, and generates a fresh bootstrap setup code:
+
+```bash
+# Local
+npm run auth:reset
+
+# Docker Compose
+docker compose exec web-terminal npm run auth:reset
+```
+
+To inspect registered passkeys from the CLI without modifying anything:
+
+```bash
+npm run auth:status
+```
+
+### Disabling Auth (Local / Trusted Dev Only)
+
+To disable mandatory passkey authentication for isolated local development, set `AUTH_REQUIRED=false`:
+
+```bash
+AUTH_REQUIRED=false npm start
+```
+
 ## Reverse Proxy & HTTPS (Caddy / Tailscale / LAN)
 
 When running on a local network or private mesh VPN (such as Tailscale or WireGuard), you can access Web-Terminal directly at:
@@ -132,25 +200,38 @@ To keep a host-level installation running automatically in the background across
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | Network interface to bind the HTTP/WebSocket server (`127.0.0.1` to restrict to localhost only) |
 | `PORT` | `3080` | Listening port for the HTTP/WebSocket server |
-| `TERMINAL_GUI_TOKEN` | *(disabled)* | Optional shared auth token accepted via `Authorization: Bearer <token>` or `?token=<token>` for `/api/*` and `/ws/*` |
+| `DATA_DIR` | `./data` | Directory where `auth.json`, `.setup-code`, and `snippets.json` are stored |
+| `AUTH_REQUIRED` | `true` | Require Passkey (WebAuthn) authentication for `/api/*` and `/ws/*` (set to `false` to disable) |
+| `AUTH_RP_ID` | *(derived from request host)* | Override WebAuthn Relying Party ID (domain name, e.g. `terminal.example.com`) |
+| `AUTH_ORIGIN` | *(derived from `X-Forwarded-Proto` + host)* | Override expected WebAuthn origin URL (e.g. `https://terminal.example.com`) |
+| `AUTH_SETUP_TOKEN` | *(auto-generated)* | Optional fixed initial bootstrap setup code (used only when zero passkeys are registered) |
+| `AUTH_SESSION_DAYS` | `7` | Signed `wt_session` cookie lifetime in days |
+| `TERMINAL_GUI_TOKEN` | *(disabled)* | Optional shared auth token accepted via `Authorization: Bearer <token>` or `?token=<token>` for scripts/automation |
 | `SHELL` | System `$SHELL` (fallback `/bin/bash`, `/bin/sh`) | Default shell executable spawned for new PTY sessions |
 
 ## Security Note
 
-Web-Terminal provides **direct interactive shell access** to the host (when run natively) or container (when run in Docker). It is designed for **local networks and private VPNs** such as Tailscale or WireGuard:
+Web-Terminal provides **direct interactive shell access** to the host (when run natively) or container (when run in Docker).
 
-- Do **not** expose an unauthenticated instance directly to the public internet.
-- If you expose Web-Terminal beyond localhost, always set a strong `TERMINAL_GUI_TOKEN` and terminate TLS through an HTTPS reverse proxy (e.g. Caddy, Nginx, or Traefik), ideally behind an identity proxy or VPN.
+- Keep `AUTH_REQUIRED=true` (the default) whenever Web-Terminal is reachable beyond `localhost`.
+- Always terminate TLS through an HTTPS reverse proxy (e.g. Caddy, Nginx, or Traefik) on a domain name so WebAuthn passkeys and `Secure` session cookies are enforced end-to-end.
+- Revoking a passkey in the **Passkeys** modal (or running `npm run auth:reset`) immediately invalidates all active session cookies issued for that passkey.
 - When running behind a local reverse proxy on the same machine, consider setting `HOST=127.0.0.1` so port `3080` is not directly reachable on external interfaces.
 
 ## API Overview
 
-- `GET /api/health` — Server health and uptime
-- `GET /api/system` — Host OS, IP addresses, CPU, memory, disk, and load metrics
-- `GET /api/sessions` — List active and exited PTY sessions
-- `POST /api/sessions` — Create a new shell or `tmux`-attached PTY session
-- `PATCH /api/sessions/:id` — Rename a session
-- `DELETE /api/sessions/:id` — Terminate PTY and remove session
-- `GET /api/sessions/:id/transcript` — Download ANSI-stripped session scrollback (`.txt`)
-- `GET /api/tmux` — Discover existing `tmux` sessions
-- `WS /ws/terminal/:id` — Interactive JSON WebSocket PTY bridge (`ready`, `history`, `output`, `exit`, `pong`, `error` / `input`, `resize`, `ping`, `clear`)
+- `GET /api/health` — Public server health and uptime
+- `GET /api/auth/status` — Public auth status, RP ID/origin info, and passkey presence
+- `POST /api/auth/register/options` & `POST /api/auth/register/verify` — WebAuthn passkey registration (requires setup/invite code or active session)
+- `POST /api/auth/login/options` & `POST /api/auth/login/verify` — WebAuthn passkey authentication
+- `POST /api/auth/logout` — Clear session cookie
+- `GET /api/auth/passkeys` & `DELETE /api/auth/passkeys/:id` — List or revoke registered passkeys (protected)
+- `POST /api/auth/invite` — Generate a 15-minute single-use device invite code (protected)
+- `GET /api/system` — Host OS, IP addresses, CPU, memory, disk, and load metrics (protected)
+- `GET /api/sessions` — List active and exited PTY sessions (protected)
+- `POST /api/sessions` — Create a new shell or `tmux`-attached PTY session (protected)
+- `PATCH /api/sessions/:id` — Rename a session (protected)
+- `DELETE /api/sessions/:id` — Terminate PTY and remove session (protected)
+- `GET /api/sessions/:id/transcript` — Download ANSI-stripped session scrollback `.txt` (protected)
+- `GET /api/tmux` — Discover existing `tmux` sessions (protected)
+- `WS /ws/terminal/:id` — Interactive JSON WebSocket PTY bridge (protected; rejects unauthenticated upgrades with `401`)

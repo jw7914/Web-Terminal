@@ -9,9 +9,14 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "build": "if [ -f client/package.json ]; then npm --prefix client run build; else echo 'client/ not present yet, skipping client build'; fi",
-    "test": "node server/test.mjs"
+    "test": "node server/test.mjs",
+    "auth:setup-code": "node server/authCli.js setup-code",
+    "auth:invite": "node server/authCli.js invite",
+    "auth:reset": "node server/authCli.js reset",
+    "auth:status": "node server/authCli.js status"
   },
   "dependencies": {
+    "@simplewebauthn/server": "^14.2.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "node-pty": "^1.1.0",

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 
+import { AuthManager, resolveDataDir } from './auth.js';
 import { PtyManager } from './ptyManager.js';
 import { SnippetsStore } from './snippetsStore.js';
 import { getSystemInfo, getTmuxInfo } from './systemInfo.js';
@@ -14,23 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-const DEFAULT_SNIPPETS_PATH = path.join(ROOT_DIR, 'data', 'snippets.json');
 const DEFAULT_CLIENT_DIST = path.join(ROOT_DIR, 'client', 'dist');
-
-function extractTokenFromRequest(req) {
-  const authHeader = req.headers?.authorization;
-  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.slice(7).trim();
-  }
-  try {
-    const parsed = new URL(req.url, 'http://localhost');
-    const q = parsed.searchParams.get('token');
-    if (q) return q;
-  } catch {
-    // ignore
-  }
-  return '';
-}
 
 function sanitizeFilename(name) {
   const cleaned = String(name || 'session')
@@ -42,10 +27,23 @@ function sanitizeFilename(name) {
 
 export function createTerminalServer(options = {}) {
   const startedAt = Date.now();
+  const dataDir = resolveDataDir(options.dataDir);
+  const authRequired = options.authRequired ?? process.env.AUTH_REQUIRED !== 'false';
   const authToken = options.token ?? process.env.TERMINAL_GUI_TOKEN ?? '';
-  const snippetsPath = options.snippetsPath ?? DEFAULT_SNIPPETS_PATH;
+  const snippetsPath = options.snippetsPath ?? path.join(dataDir, 'snippets.json');
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST;
-  const autoCreateDefault = options.autoCreateDefault ?? true;
+  // Do not auto-spawn an idle shell at boot when auth is required; authenticated client creates one on login
+  const autoCreateDefault = options.autoCreateDefault ?? !authRequired;
+
+  const authManager = new AuthManager({
+    dataDir,
+    authRequired,
+    token: authToken,
+    setupToken: options.setupToken,
+    rpId: options.rpId,
+    origin: options.origin,
+    sessionDays: options.sessionDays,
+  });
 
   const ptyManager = new PtyManager();
   const snippetsStore = new SnippetsStore(snippetsPath);
@@ -63,7 +61,9 @@ export function createTerminalServer(options = {}) {
   app.use(cors());
   app.use(express.json({ limit: '1mb' }));
 
-  // Health endpoint (always accessible for readiness checks)
+  // --- Public routes (accessible without auth) ---
+
+  // Health endpoint (always accessible for readiness / Docker healthchecks)
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -71,16 +71,79 @@ export function createTerminalServer(options = {}) {
     });
   });
 
-  // Optional bearer/query token auth for /api/*
-  if (authToken) {
-    app.use('/api', (req, res, next) => {
-      const provided = extractTokenFromRequest(req);
-      if (provided !== authToken) {
-        return res.status(401).json({ error: 'Unauthorized' });
-      }
-      return next();
-    });
-  }
+  // Passkey / WebAuthn public auth endpoints
+  app.get('/api/auth/status', (req, res) => {
+    res.json(authManager.getStatus(req));
+  });
+
+  app.post('/api/auth/register/options', async (req, res, next) => {
+    try {
+      const result = await authManager.startRegistration(req, res, req.body || {});
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/register/verify', async (req, res, next) => {
+    try {
+      const result = await authManager.finishRegistration(req, res, req.body || {});
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/login/options', async (req, res, next) => {
+    try {
+      const result = await authManager.startLogin(req, res);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/login/verify', async (req, res, next) => {
+    try {
+      const result = await authManager.finishLogin(req, res, req.body || {});
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    authManager.clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // --- Auth gate for all remaining /api/* endpoints ---
+  app.use('/api', (req, res, next) => {
+    if (!authManager.isAuthenticated(req)) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    return next();
+  });
+
+  // --- Protected passkey management endpoints ---
+  app.get('/api/auth/passkeys', (_req, res) => {
+    res.json({ passkeys: authManager.listPasskeys() });
+  });
+
+  app.delete('/api/auth/passkeys/:id', (req, res, next) => {
+    try {
+      authManager.deletePasskey(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/invite', (_req, res) => {
+    res.json(authManager.createInviteCode());
+  });
+
+  // --- Protected system & terminal endpoints ---
 
   // System telemetry
   app.get('/api/system', async (_req, res, next) => {
@@ -175,7 +238,7 @@ export function createTerminalServer(options = {}) {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  // Static production frontend build (when client/dist exists) + SPA fallback
+  // Static production frontend build (when client/dist exists) + SPA fallback (public for AuthGate)
   let staticMiddleware = null;
   app.use((req, res, next) => {
     if (!fs.existsSync(clientDistDir)) return next();
@@ -194,7 +257,7 @@ export function createTerminalServer(options = {}) {
       return res.sendFile(indexHtml);
     }
     res.status(200).type('text/plain').send(
-      'TermOcean backend is running. Build client/ (npm run build) to serve the web UI.'
+      'Web-Terminal backend is running. Build client/ (npm run build) to serve the web UI.'
     );
   });
 
@@ -229,25 +292,22 @@ export function createTerminalServer(options = {}) {
     try {
       pathname = new URL(req.url, 'http://localhost').pathname;
     } catch {
-      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
 
     const match = pathname.match(/^\/ws\/terminal\/([a-zA-Z0-9_-]+)$/);
     if (!match) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
 
-    if (authToken) {
-      const provided = extractTokenFromRequest(req);
-      if (provided !== authToken) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-        socket.destroy();
-        return;
-      }
+    if (!authManager.isAuthenticated(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
     }
 
     const sessionId = match[1];
@@ -340,6 +400,7 @@ export function createTerminalServer(options = {}) {
     wss,
     ptyManager,
     snippetsStore,
+    authManager,
     close,
   };
 }
@@ -353,13 +414,32 @@ if (isMain) {
   const instance = createTerminalServer();
   instance.server.listen(port, host, async () => {
     const sys = await getSystemInfo().catch(() => null);
-    console.log(`[TermOcean] Listening on http://${host}:${port} (engine: ${instance.ptyManager.engine})`);
-    console.log(`[TermOcean] Local:     http://127.0.0.1:${port}`);
+    console.log(`[Web-Terminal] Listening on http://${host}:${port} (engine: ${instance.ptyManager.engine})`);
+    console.log(`[Web-Terminal] Local:     http://127.0.0.1:${port}`);
     if (sys?.tailscaleIp) {
-      console.log(`[TermOcean] Tailscale: http://${sys.tailscaleIp}:${port}`);
+      console.log(`[Web-Terminal] Tailscale: http://${sys.tailscaleIp}:${port}`);
     }
+
+    const authSummary = instance.authManager.getSummary();
+    if (instance.authManager.authRequired) {
+      console.log(`[Web-Terminal] Auth:      Passkey (WebAuthn) required (${authSummary.passkeyCount} passkey(s) registered)`);
+      if (authSummary.passkeyCount === 0) {
+        if (instance.authManager.bootstrapCode) {
+          console.log('[Web-Terminal] ========================================================');
+          console.log('[Web-Terminal] FIRST-TIME PASSKEY SETUP CODE (one-time use):');
+          console.log(`[Web-Terminal]   ${instance.authManager.bootstrapCode}`);
+          console.log(`[Web-Terminal] Also saved to: ${instance.authManager.setupCodeFilePath}`);
+          console.log('[Web-Terminal] ========================================================');
+        } else {
+          console.log('[Web-Terminal] No passkeys registered. Run `npm run auth:setup-code` to get a setup code.');
+        }
+      }
+    } else {
+      console.log('[Web-Terminal] Auth:      Passkey auth disabled (AUTH_REQUIRED=false)');
+    }
+
     if (process.env.TERMINAL_GUI_TOKEN) {
-      console.log('[TermOcean] Auth:      TERMINAL_GUI_TOKEN enabled');
+      console.log('[Web-Terminal] Auth:      TERMINAL_GUI_TOKEN enabled');
     }
   });
 
@@ -367,7 +447,7 @@ if (isMain) {
   const shutdown = async (sig) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`\n[TermOcean] Received ${sig}, shutting down cleanly...`);
+    console.log(`\n[Web-Terminal] Received ${sig}, shutting down cleanly...`);
     try {
       await instance.close();
     } finally {
