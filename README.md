@@ -21,8 +21,19 @@ npm start
 
 By default the server binds to `0.0.0.0:3080`:
 
+- **Published (Caddy HTTPS):** `https://terminal.jw7914.com`
 - **Local:** `http://127.0.0.1:3080`
 - **Tailscale:** `http://100.115.5.21:3080`
+
+## Persistent Service (`systemd --user`)
+
+A user-level systemd unit template is provided at [deploy/terminal-gui.service](./deploy/terminal-gui.service) and installed at `~/.config/systemd/user/terminal-gui.service` (with lingering enabled so it survives logout and reboot):
+
+```bash
+systemctl --user status terminal-gui.service
+systemctl --user restart terminal-gui.service
+journalctl --user -u terminal-gui.service -f
+```
 
 ## Configuration (Environment Variables)
 
