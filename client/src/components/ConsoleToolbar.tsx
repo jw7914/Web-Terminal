@@ -9,7 +9,6 @@ import {
   ClipboardPaste,
   Maximize2,
   Minimize2,
-  Code2,
   Trash,
   Check,
   RefreshCw,
@@ -27,7 +26,6 @@ interface ConsoleToolbarProps {
   splitMode: boolean;
   focusedPane: 'primary' | 'secondary';
   activePaneStatus: PaneStatus | null;
-  snippetsOpen: boolean;
   isFullscreen: boolean;
   onSelectSession: (id: string) => void;
   onQuickCreateSession: () => void;
@@ -38,7 +36,6 @@ interface ConsoleToolbarProps {
   onClearTerminal: () => void;
   onCopySelection: () => Promise<boolean>;
   onPasteClipboard: () => void;
-  onToggleSnippets: () => void;
   onToggleFullscreen: () => void;
   onReconnect: () => void;
 }
@@ -61,7 +58,6 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   splitMode,
   focusedPane,
   activePaneStatus,
-  snippetsOpen,
   isFullscreen,
   onSelectSession,
   onQuickCreateSession,
@@ -72,7 +68,6 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   onClearTerminal,
   onCopySelection,
   onPasteClipboard,
-  onToggleSnippets,
   onToggleFullscreen,
   onReconnect,
 }) => {
@@ -104,7 +99,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   return (
     <header
       data-testid="top-bar"
-      className="h-10 shrink-0 bg-white border-b border-[#e5e8ed] px-2 flex items-center justify-between gap-2 select-none"
+      className="h-10 shrink-0 bg-[#1b2028] border-b border-[#2d3540] px-2 flex items-center justify-between gap-2 select-none"
     >
       {/* Left: Sidebar toggle + Session Tabs */}
       <div className="flex items-center gap-1 min-w-0 flex-1 h-full">
@@ -120,8 +115,8 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           aria-label={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
           className={`p-1.5 rounded-md transition-colors shrink-0 ${
             sidebarOpen
-              ? 'text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa]'
-              : 'text-[#0069ff] bg-[#0069ff]/10 hover:bg-[#0069ff]/15 border border-[#0069ff]/25'
+              ? 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
+              : 'text-[#60a5fa] bg-[#0069ff]/20 hover:bg-[#0069ff]/30 border border-[#0069ff]/40'
           }`}
         >
           {sidebarOpen ? (
@@ -131,7 +126,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           )}
         </button>
 
-        <div className="h-4 w-px bg-[#e5e8ed] mx-0.5 shrink-0" />
+        <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
 
         {/* Compact Session Tabs */}
         <div
@@ -156,10 +151,10 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 onClick={() => onSelectSession(session.id)}
                 className={`group h-7 flex items-center gap-1.5 px-2.5 rounded-md text-[12px] cursor-pointer border transition-colors shrink-0 max-w-[180px] ${
                   isSelected
-                    ? 'bg-[#eef5ff] text-[#031b4e] border-[#b8d4ff] font-semibold'
+                    ? 'bg-[#262d38] text-[#f1f5f9] border-[#384252] font-semibold shadow-[0_-2px_0_0_#0069ff_inset]'
                     : isPrimary || isSecondary
-                      ? 'bg-[#f5f7fb] text-[#031b4e] border-[#e5e8ed] font-medium'
-                      : 'bg-transparent text-[#5b6987] border-transparent hover:bg-[#f5f7fb] hover:text-[#031b4e] font-medium'
+                      ? 'bg-[#222832] text-[#cbd5e1] border-[#2d3540] font-medium'
+                      : 'bg-transparent text-[#94a3b8] border-transparent hover:bg-[#242b35] hover:text-[#e2e8f0] font-medium'
                 }`}
               >
                 <span
@@ -169,12 +164,12 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 />
                 <span className="truncate">{session.name}</span>
                 {splitMode && isPrimary && (
-                  <span className="text-[9px] font-bold uppercase px-1 rounded bg-[#0069ff]/15 text-[#0069ff]">
+                  <span className="text-[9px] font-bold uppercase px-1 rounded bg-[#0069ff]/25 text-[#60a5fa]">
                     L
                   </span>
                 )}
                 {splitMode && isSecondary && (
-                  <span className="text-[9px] font-bold uppercase px-1 rounded bg-[#0069ff]/15 text-[#0069ff]">
+                  <span className="text-[9px] font-bold uppercase px-1 rounded bg-[#0069ff]/25 text-[#60a5fa]">
                     R
                   </span>
                 )}
@@ -186,7 +181,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                   }}
                   title="Close session"
                   aria-label={`Close ${session.name}`}
-                  className="p-0.5 rounded opacity-55 hover:opacity-100 hover:bg-[#031b4e]/10 text-[#5b6987] hover:text-[#031b4e] transition-opacity"
+                  className="p-0.5 rounded opacity-60 hover:opacity-100 hover:bg-white/10 text-[#94a3b8] hover:text-white transition-opacity"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -200,7 +195,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
             data-testid="topbar-new-tab-btn"
             title="New console tab"
             aria-label="New console tab"
-            className="h-7 w-7 flex items-center justify-center rounded-md text-[#5b6987] hover:text-[#0069ff] hover:bg-[#f0f4fa] transition-colors shrink-0"
+            className="h-7 w-7 flex items-center justify-center rounded-md text-[#94a3b8] hover:text-[#60a5fa] hover:bg-[#262d38] transition-colors shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -214,7 +209,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           {connState === 'connected' ? (
             <span
               data-testid="connection-status"
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#15cd72]/12 text-[#0b7a42] border border-[#15cd72]/30 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#15cd72]/15 text-[#4ade80] border border-[#15cd72]/30 whitespace-nowrap"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[#15cd72]" />
               <span className="hidden sm:inline">Connected</span>
@@ -228,7 +223,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           ) : connState === 'reconnecting' || connState === 'connecting' ? (
             <span
               data-testid="connection-status"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-400/30 whitespace-nowrap"
             >
               <RefreshCw className="w-3 h-3 animate-spin" />
               <span className="hidden sm:inline">
@@ -238,7 +233,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           ) : connState === 'exited' ? (
             <span
               data-testid="connection-status"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-500/15 text-slate-300 border border-slate-500/30 whitespace-nowrap"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
               Exited ({activePaneStatus?.exitCode ?? 0})
@@ -248,7 +243,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
               type="button"
               onClick={onReconnect}
               data-testid="connection-status"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-red-300 border border-red-400/30 hover:bg-red-500/25 whitespace-nowrap"
             >
               Retry
             </button>
@@ -257,7 +252,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           {activePaneStatus && activePaneStatus.cols > 0 && (
             <span
               data-testid="terminal-dims"
-              className="hidden md:inline-block font-mono text-[11px] text-[#5b6987] tabular-nums"
+              className="hidden md:inline-block font-mono text-[11px] text-[#94a3b8] tabular-nums"
               title="Terminal columns × rows"
             >
               {activePaneStatus.cols}×{activePaneStatus.rows}
@@ -266,7 +261,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
 
           {splitMode && (
             <span
-              className="hidden lg:inline-block text-[10px] font-semibold text-[#0069ff] bg-[#0069ff]/10 px-1.5 py-0.5 rounded border border-[#0069ff]/20"
+              className="hidden lg:inline-block text-[10px] font-semibold text-[#60a5fa] bg-[#0069ff]/20 px-1.5 py-0.5 rounded border border-[#0069ff]/35"
               title={`Active pane: ${focusedPane === 'primary' ? 'Left' : 'Right'}`}
             >
               {focusedPane === 'primary' ? 'L' : 'R'}
@@ -274,7 +269,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           )}
         </div>
 
-        <div className="h-4 w-px bg-[#e5e8ed] mx-0.5 hidden sm:block" />
+        <div className="h-4 w-px bg-[#2d3540] mx-0.5 hidden sm:block" />
 
         {/* Split Pane */}
         <button
@@ -286,7 +281,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           className={`p-1.5 rounded-md transition-colors ${
             splitMode
               ? 'bg-[#0069ff] text-white shadow-sm'
-              : 'text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa]'
+              : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
           }`}
         >
           <Columns2 className="w-3.5 h-3.5" />
@@ -299,7 +294,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           data-testid="search-toggle-btn"
           title="Search terminal (Ctrl+Shift+F)"
           aria-label="Search terminal"
-          className="p-1.5 rounded-md text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa] transition-colors"
+          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
         >
           <Search className="w-3.5 h-3.5" />
         </button>
@@ -314,15 +309,15 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
             aria-label="Send control keys"
             className={`p-1.5 rounded-md transition-colors ${
               keysMenuOpen
-                ? 'bg-[#eef5ff] text-[#0069ff]'
-                : 'text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa]'
+                ? 'bg-[#262d38] text-[#60a5fa]'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
             }`}
           >
             <Keyboard className="w-3.5 h-3.5" />
           </button>
 
           {keysMenuOpen && (
-            <div className="absolute right-0 mt-1.5 w-52 rounded-lg bg-white border border-[#e5e8ed] shadow-lg py-1 z-30">
+            <div className="absolute right-0 mt-1.5 w-52 rounded-lg bg-[#1e242c] border border-[#2d3540] shadow-xl shadow-black/40 py-1 z-30">
               {CONTROL_KEYS.map((item) => (
                 <button
                   key={item.name}
@@ -331,28 +326,28 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                     onSendControlKey(item.seq);
                     setKeysMenuOpen(false);
                   }}
-                  className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#f5f7fb] text-[#031b4e]"
+                  className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
                 >
-                  <span className="text-[#5b6987]">{item.desc}</span>
-                  <kbd className="px-1.5 py-0.5 rounded bg-[#f5f7fb] border border-[#e5e8ed] font-mono text-[10px] font-semibold text-[#031b4e]">
+                  <span className="text-[#cbd5e1]">{item.desc}</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-[#151a21] border border-[#2d3540] font-mono text-[10px] font-semibold text-[#e2e8f0]">
                     {item.name}
                   </kbd>
                 </button>
               ))}
-              <div className="my-1 border-t border-[#e5e8ed]" />
+              <div className="my-1 border-t border-[#2d3540]" />
               <button
                 type="button"
                 onClick={() => {
                   onClearTerminal();
                   setKeysMenuOpen(false);
                 }}
-                className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#f5f7fb] text-[#031b4e]"
+                className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
               >
-                <span className="inline-flex items-center gap-1.5 text-[#5b6987]">
-                  <Trash className="w-3.5 h-3.5" />
+                <span className="inline-flex items-center gap-1.5 text-[#cbd5e1]">
+                  <Trash className="w-3.5 h-3.5 text-[#94a3b8]" />
                   Clear scrollback
                 </span>
-                <span className="text-[10px] font-mono text-[#5b6987]">Clear</span>
+                <span className="text-[10px] font-mono text-[#94a3b8]">Clear</span>
               </button>
             </div>
           )}
@@ -364,7 +359,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           onClick={handleCopy}
           title="Copy selection (Ctrl+Shift+C)"
           aria-label="Copy selection"
-          className="p-1.5 rounded-md text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa] transition-colors"
+          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
         >
           {copiedFlash ? (
             <Check className="w-3.5 h-3.5 text-[#15cd72]" />
@@ -379,25 +374,9 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           onClick={onPasteClipboard}
           title="Paste clipboard into terminal"
           aria-label="Paste clipboard"
-          className="p-1.5 rounded-md text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa] transition-colors"
+          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
         >
           <ClipboardPaste className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Quick Snippets Toggle */}
-        <button
-          type="button"
-          onClick={onToggleSnippets}
-          data-testid="toolbar-snippets-btn"
-          title="Toggle Quick Snippets drawer"
-          aria-label="Toggle Quick Snippets"
-          className={`p-1.5 rounded-md transition-colors ${
-            snippetsOpen
-              ? 'bg-[#0069ff]/15 text-[#0069ff]'
-              : 'text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa]'
-          }`}
-        >
-          <Code2 className="w-3.5 h-3.5" />
         </button>
 
         {/* Fullscreen */}
@@ -407,7 +386,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           data-testid="fullscreen-btn"
           title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen console'}
           aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen console'}
-          className="p-1.5 rounded-md text-[#5b6987] hover:text-[#031b4e] hover:bg-[#f0f4fa] transition-colors"
+          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
         >
           {isFullscreen ? (
             <Minimize2 className="w-3.5 h-3.5" />

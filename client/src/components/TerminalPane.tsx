@@ -576,14 +576,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       >
         {/* Split-view mini pane header */}
         {showPaneHeader && (
-          <div
-            className="shrink-0 flex items-center justify-between px-3 py-1.5 text-[11px] font-medium border-b"
-            style={{
-              backgroundColor: theme.paneHeaderBg,
-              borderColor: theme.paneHeaderBorder,
-              color: theme.paneHeaderText,
-            }}
-          >
+          <div className="shrink-0 flex items-center justify-between px-3 py-1.5 text-[11px] font-medium bg-[#1e242c] border-b border-[#2d3540] text-[#e2e8f0]">
             <div className="flex items-center gap-2 min-w-0">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
@@ -599,13 +592,13 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                   className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide ${
                     isFocused
                       ? 'bg-[#0069ff] text-white'
-                      : 'bg-black/20 opacity-75'
+                      : 'bg-[#262d38] text-[#94a3b8]'
                   }`}
                 >
                   {paneLabel}
                 </span>
               )}
-              <span className="truncate font-mono">{sessionName}</span>
+              <span className="truncate font-mono text-[#e2e8f0]">{sessionName}</span>
             </div>
             {onClosePane && (
               <button
@@ -615,7 +608,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                   onClosePane();
                 }}
                 title="Close split pane"
-                className="p-0.5 rounded hover:bg-white/10 opacity-75 hover:opacity-100"
+                className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -627,9 +620,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         {searchOpen && (
           <div
             onMouseDown={(e) => e.stopPropagation()}
-            className="absolute top-2 right-3 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white text-[#031b4e] shadow-lg border border-[#e5e8ed]"
+            className="absolute top-2 right-3 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1e242c] text-[#e2e8f0] shadow-xl shadow-black/40 border border-[#2d3540]"
           >
-            <Search className="w-3.5 h-3.5 text-[#5b6987] shrink-0" />
+            <Search className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" />
             <input
               ref={searchInputRef}
               type="text"
@@ -646,16 +639,16 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                 }
               }}
               placeholder="Search terminal..."
-              className="w-44 text-[12px] bg-transparent text-[#031b4e] placeholder:text-[#5b6987]/70 focus:outline-none"
+              className="w-44 text-[12px] bg-transparent text-[#e2e8f0] placeholder:text-[#94a3b8]/70 focus:outline-none"
             />
             <button
               type="button"
               onClick={() => setCaseSensitive((v) => !v)}
               title="Match case"
-              className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border ${
+              className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border transition-colors ${
                 caseSensitive
                   ? 'bg-[#0069ff] text-white border-[#0069ff]'
-                  : 'bg-[#f5f7fb] text-[#5b6987] border-[#e5e8ed] hover:text-[#031b4e]'
+                  : 'bg-[#151a21] text-[#94a3b8] border-[#2d3540] hover:text-[#e2e8f0]'
               }`}
             >
               Aa
@@ -664,20 +657,20 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               type="button"
               onClick={() => setUseRegex((v) => !v)}
               title="Use regular expression"
-              className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border ${
+              className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border transition-colors ${
                 useRegex
                   ? 'bg-[#0069ff] text-white border-[#0069ff]'
-                  : 'bg-[#f5f7fb] text-[#5b6987] border-[#e5e8ed] hover:text-[#031b4e]'
+                  : 'bg-[#151a21] text-[#94a3b8] border-[#2d3540] hover:text-[#e2e8f0]'
               }`}
             >
               .*
             </button>
-            <div className="h-4 w-px bg-[#e5e8ed] mx-0.5" />
+            <div className="h-4 w-px bg-[#2d3540] mx-0.5" />
             <button
               type="button"
               onClick={handleFindPrev}
               title="Previous match (Shift+Enter)"
-              className="p-1 rounded hover:bg-[#f5f7fb] text-[#5b6987] hover:text-[#031b4e]"
+              className="p-1 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
             >
               <ChevronUp className="w-3.5 h-3.5" />
             </button>
@@ -685,7 +678,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               type="button"
               onClick={handleFindNext}
               title="Next match (Enter)"
-              className="p-1 rounded hover:bg-[#f5f7fb] text-[#5b6987] hover:text-[#031b4e]"
+              className="p-1 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
             >
               <ChevronDown className="w-3.5 h-3.5" />
             </button>
@@ -693,7 +686,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               type="button"
               onClick={handleCloseSearch}
               title="Close search (Esc)"
-              className="p-1 rounded hover:bg-[#f5f7fb] text-[#5b6987] hover:text-[#031b4e]"
+              className="p-1 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>

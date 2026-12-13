@@ -3,10 +3,8 @@ import { Terminal, Plus, AlertCircle, X } from 'lucide-react';
 import { api } from './api';
 import type {
   CreateSessionInput,
-  CreateSnippetInput,
   PaneStatus,
   SessionInfo,
-  Snippet,
   SystemInfo,
   TerminalThemeId,
   TmuxResponse,
@@ -16,7 +14,6 @@ import { clamp } from './utils/format';
 import { Sidebar } from './components/Sidebar';
 import { ConsoleToolbar } from './components/ConsoleToolbar';
 import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane';
-import { SnippetsDrawer } from './components/SnippetsDrawer';
 import { NewSessionModal } from './components/NewSessionModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PasteModal } from './components/PasteModal';
@@ -65,13 +62,11 @@ export const App: React.FC = () => {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [tmux, setTmux] = useState<TmuxResponse | null>(null);
   const [tmuxLoading, setTmuxLoading] = useState(false);
-  const [snippets, setSnippets] = useState<Snippet[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   // Layout & pane state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSavedSidebarOpen);
-  const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [splitMode, setSplitMode] = useState(false);
   const [primarySessionId, setPrimarySessionId] = useState<string | null>(null);
   const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null);
@@ -164,15 +159,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const fetchSnippets = useCallback(async () => {
-    try {
-      const list = await api.getSnippets();
-      setSnippets(list);
-    } catch {
-      // ignore
-    }
-  }, []);
-
   // Bootstrap once on mount
   useEffect(() => {
     if (bootstrappedRef.current) return;
@@ -185,7 +171,6 @@ export const App: React.FC = () => {
           fetchSystem(),
           fetchSessions(),
           fetchTmux(),
-          fetchSnippets(),
         ]);
 
         if (cancelled) return;
@@ -218,7 +203,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [fetchSystem, fetchSessions, fetchTmux, fetchSnippets]);
+  }, [fetchSystem, fetchSessions, fetchTmux]);
 
   // Poll telemetry every 3 seconds
   useEffect(() => {
@@ -309,7 +294,7 @@ export const App: React.FC = () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [sidebarOpen, snippetsOpen, splitMode, isFullscreen]);
+  }, [sidebarOpen, splitMode, isFullscreen]);
 
   // Session actions
   const handleCreateSession = useCallback(
@@ -509,31 +494,6 @@ export const App: React.FC = () => {
     );
   }, []);
 
-  // Snippet actions
-  const handleRunSnippet = useCallback(
-    (snippet: Snippet, runImmediately: boolean) => {
-      const pane = getActivePaneHandle();
-      if (!pane) return;
-      const data = runImmediately ? `${snippet.command}\r` : snippet.command;
-      pane.sendInput(data);
-    },
-    [getActivePaneHandle]
-  );
-
-  const handleCreateSnippet = useCallback(async (input: CreateSnippetInput) => {
-    const created = await api.createSnippet(input);
-    setSnippets((prev) => [...prev, created]);
-  }, []);
-
-  const handleDeleteSnippet = useCallback(async (id: string) => {
-    try {
-      await api.deleteSnippet(id);
-      setSnippets((prev) => prev.filter((s) => s.id !== id));
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Failed to delete snippet');
-    }
-  }, []);
-
   // Toolbar helpers
   const handlePasteClipboard = useCallback(async () => {
     try {
@@ -600,8 +560,6 @@ export const App: React.FC = () => {
         splitMode={splitMode}
         tmux={tmux}
         tmuxLoading={tmuxLoading}
-        snippetsOpen={snippetsOpen}
-        snippetCount={snippets.length}
         activeSessionId={activeSessionId}
         fontSize={fontSize}
         themeId={themeId}
@@ -613,7 +571,6 @@ export const App: React.FC = () => {
         onRequestDeleteSession={handleRequestDeleteSession}
         onRefreshTmux={() => void fetchTmux()}
         onAttachTmux={handleAttachTmux}
-        onToggleSnippets={() => setSnippetsOpen((v) => !v)}
         onFontSizeChange={handleFontSizeChange}
         onThemeChange={handleThemeChange}
         onDownloadTranscript={handleDownloadTranscript}
@@ -624,7 +581,7 @@ export const App: React.FC = () => {
         <div
           ref={consoleCardRef}
           className={`flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden ${
-            isFullscreen ? 'fixed inset-0 z-50 bg-white' : ''
+            isFullscreen ? 'fixed inset-0 z-50 bg-[#0b1220]' : ''
           }`}
         >
           {/* Single Ultra-Slim Top Bar (40px) */}
@@ -637,7 +594,6 @@ export const App: React.FC = () => {
             splitMode={splitMode}
             focusedPane={focusedPane}
             activePaneStatus={activePaneStatus}
-            snippetsOpen={snippetsOpen}
             isFullscreen={isFullscreen}
             onSelectSession={handleSelectSession}
             onQuickCreateSession={handleQuickCreateSession}
@@ -650,31 +606,29 @@ export const App: React.FC = () => {
               (await getActivePaneHandle()?.copySelection()) ?? false
             }
             onPasteClipboard={() => void handlePasteClipboard()}
-            onToggleSnippets={() => setSnippetsOpen((v) => !v)}
             onToggleFullscreen={() => void handleToggleFullscreen()}
             onReconnect={() => getActivePaneHandle()?.reconnect()}
           />
 
           {/* Optional Inline Error Banner */}
           {bannerError && (
-            <div className="shrink-0 px-3 py-1.5 bg-red-50 border-b border-red-200 text-red-700 text-[12px] flex items-center justify-between gap-2">
+            <div className="shrink-0 px-3 py-1.5 bg-red-950/90 border-b border-red-500/40 text-red-200 text-[12px] flex items-center justify-between gap-2">
               <span className="flex items-center gap-2">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 text-red-400" />
                 {bannerError}
               </span>
               <button
                 type="button"
                 onClick={() => setBannerError(null)}
-                className="p-0.5 rounded hover:bg-red-100"
+                className="p-0.5 rounded hover:bg-red-900/60"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
-          {/* Edge-to-Edge Terminal Viewport + Optional Snippets Drawer */}
-          <div className="flex-1 flex min-h-0 min-w-0">
-            <main className="flex-1 flex min-h-0 min-w-0 relative p-0">
+          {/* Edge-to-Edge Terminal Viewport */}
+          <main className="flex-1 flex min-h-0 min-w-0 relative p-0">
               {initialLoading ? (
                 <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-3">
                   <div className="w-8 h-8 rounded-full border-2 border-[#0069ff] border-t-transparent animate-spin" />
@@ -746,17 +700,6 @@ export const App: React.FC = () => {
                 </div>
               )}
             </main>
-
-            {/* Right Quick Snippets Drawer */}
-            <SnippetsDrawer
-              open={snippetsOpen}
-              snippets={snippets}
-              onClose={() => setSnippetsOpen(false)}
-              onRunSnippet={handleRunSnippet}
-              onCreateSnippet={handleCreateSnippet}
-              onDeleteSnippet={handleDeleteSnippet}
-            />
-          </div>
         </div>
       </div>
 

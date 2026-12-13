@@ -48,15 +48,6 @@ export interface TmuxResponse {
   sessions: TmuxSession[];
 }
 
-export interface Snippet {
-  id: string;
-  name: string;
-  command: string;
-  category: string;
-  description?: string;
-  autoRun: boolean;
-}
-
 export type WsServerMessage =
   | { type: 'ready'; session: SessionInfo }
   | { type: 'history'; data: string }
@@ -91,12 +82,4 @@ export interface CreateSessionInput {
   cols?: number;
   rows?: number;
   tmuxSession?: string;
-}
-
-export interface CreateSnippetInput {
-  name: string;
-  command: string;
-  category?: string;
-  description?: string;
-  autoRun?: boolean;
 }

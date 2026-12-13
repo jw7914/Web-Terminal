@@ -8,8 +8,6 @@ import {
   Trash2,
   RefreshCw,
   Layers,
-  Code2,
-  ChevronRight,
   ChevronDown,
   Server,
   Clock,
@@ -35,8 +33,6 @@ interface SidebarProps {
   splitMode: boolean;
   tmux: TmuxResponse | null;
   tmuxLoading: boolean;
-  snippetsOpen: boolean;
-  snippetCount: number;
   activeSessionId: string | null;
   fontSize: number;
   themeId: TerminalThemeId;
@@ -48,7 +44,6 @@ interface SidebarProps {
   onRequestDeleteSession: (session: SessionInfo) => void;
   onRefreshTmux: () => void;
   onAttachTmux: (tmuxName: string) => void;
-  onToggleSnippets: () => void;
   onFontSizeChange: (delta: number) => void;
   onThemeChange: (themeId: TerminalThemeId) => void;
   onDownloadTranscript: () => void;
@@ -70,8 +65,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   splitMode,
   tmux,
   tmuxLoading,
-  snippetsOpen,
-  snippetCount,
   activeSessionId,
   fontSize,
   themeId,
@@ -83,7 +76,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRequestDeleteSession,
   onRefreshTmux,
   onAttachTmux,
-  onToggleSnippets,
   onFontSizeChange,
   onThemeChange,
   onDownloadTranscript,
@@ -164,7 +156,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Terminal className="w-3.5 h-3.5 text-white" strokeWidth={2.4} />
               </div>
               <span className="font-bold text-[14px] tracking-tight text-white truncate">
-                TermOcean
+                Terminal
               </span>
               <span
                 className="w-2 h-2 rounded-full bg-[#15cd72] shadow-[0_0_8px_rgba(21,205,114,0.85)] shrink-0"
@@ -633,33 +625,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>Transcript</span>
               </button>
             </div>
-
-            {/* Quick Snippets Toggle */}
-            <button
-              type="button"
-              onClick={onToggleSnippets}
-              data-testid="sidebar-snippets-btn"
-              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] font-medium transition-colors border ${
-                snippetsOpen
-                  ? 'bg-[#0069ff]/25 border-[#0080ff]/60 text-white'
-                  : 'bg-white/[0.07] hover:bg-white/[0.12] border-white/10 text-slate-200'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <Code2 className="w-3.5 h-3.5 text-[#3b9eff]" />
-                Quick Snippets
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="text-[10.5px] font-mono px-1.5 py-0.2 rounded bg-white/10 text-slate-200">
-                  {snippetCount}
-                </span>
-                <ChevronRight
-                  className={`w-3.5 h-3.5 text-slate-300 transition-transform ${
-                    snippetsOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </span>
-            </button>
 
             {system && (
               <div className="px-0.5 flex items-center justify-between text-[9.5px] text-slate-400/85 font-mono">

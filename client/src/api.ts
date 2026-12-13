@@ -1,8 +1,6 @@
 import type {
   CreateSessionInput,
-  CreateSnippetInput,
   SessionInfo,
-  Snippet,
   SystemInfo,
   TmuxResponse,
 } from './types';
@@ -82,25 +80,6 @@ export const api = {
   },
 
   getTmux: (): Promise<TmuxResponse> => request<TmuxResponse>('/api/tmux'),
-
-  getSnippets: async (): Promise<Snippet[]> => {
-    const data = await request<{ snippets: Snippet[] }>('/api/snippets');
-    return data.snippets ?? [];
-  },
-
-  createSnippet: async (input: CreateSnippetInput): Promise<Snippet> => {
-    const data = await request<{ snippet: Snippet }>('/api/snippets', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    return data.snippet;
-  },
-
-  deleteSnippet: async (id: string): Promise<{ ok: boolean }> => {
-    return request<{ ok: boolean }>(`/api/snippets/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-  },
 
   getTerminalWsUrl: (sessionId: string): string => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
