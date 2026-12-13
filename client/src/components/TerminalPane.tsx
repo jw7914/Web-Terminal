@@ -30,6 +30,9 @@ import type {
 } from '../types';
 import { copyTextToClipboard } from '../utils/format';
 
+const TERMINAL_FONT_FAMILY =
+  '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+
 export interface TerminalPaneHandle {
   sendInput: (data: string) => void;
   clearTerminal: () => void;
@@ -323,8 +326,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       const term = new XTerm({
         cursorBlink: true,
         cursorStyle: 'block',
-        fontFamily:
-          '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        fontFamily: TERMINAL_FONT_FAMILY,
         fontSize,
         lineHeight: 1.25,
         letterSpacing: 0,
@@ -410,6 +412,43 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       window.requestAnimationFrame(() => doFitAndResize(false));
       connectWs();
 
+      // Re-measure xterm cell metrics & refit once web fonts (e.g. JetBrains Mono) finish loading
+      let fontRefitRaf: number | null = null;
+      const remeasureForLoadedFonts = () => {
+        if (unmountedRef.current) return;
+        const currentTerm = termRef.current;
+        if (!currentTerm) return;
+        // Briefly nudge fontFamily so xterm unconditionally runs CharSizeService.measure()
+        currentTerm.options.fontFamily = `${TERMINAL_FONT_FAMILY}, sans-serif`;
+        currentTerm.options.fontFamily = TERMINAL_FONT_FAMILY;
+        currentTerm.clearTextureAtlas();
+        if (fontRefitRaf !== null) window.cancelAnimationFrame(fontRefitRaf);
+        fontRefitRaf = window.requestAnimationFrame(() => {
+          fontRefitRaf = null;
+          if (unmountedRef.current || termRef.current !== currentTerm) return;
+          doFitAndResize(true);
+          if (currentTerm.rows > 0) {
+            currentTerm.refresh(0, currentTerm.rows - 1);
+          }
+        });
+      };
+
+      const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+      if (fontSet) {
+        fontSet.addEventListener?.('loadingdone', remeasureForLoadedFonts);
+        void fontSet.ready.then(remeasureForLoadedFonts).catch(() => {
+          // ignore font loading errors
+        });
+        void Promise.all([
+          fontSet.load('400 13px "JetBrains Mono"'),
+          fontSet.load('700 13px "JetBrains Mono"'),
+        ])
+          .then(remeasureForLoadedFonts)
+          .catch(() => {
+            // ignore offline/blocked webfont load
+          });
+      }
+
       // Debounced ResizeObserver
       let resizeTimeout: number | null = null;
       const observer = new ResizeObserver(() => {
@@ -430,6 +469,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
       return () => {
         unmountedRef.current = true;
+        if (fontRefitRaf !== null) window.cancelAnimationFrame(fontRefitRaf);
+        if (fontSet) {
+          fontSet.removeEventListener?.('loadingdone', remeasureForLoadedFonts);
+        }
         if (resizeTimeout !== null) window.clearTimeout(resizeTimeout);
         if (reconnectTimerRef.current !== null) {
           window.clearTimeout(reconnectTimerRef.current);
