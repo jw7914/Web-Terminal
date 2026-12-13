@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Terminal, Plus, AlertCircle, X, RefreshCw } from 'lucide-react';
 import { api, setUnauthorizedHandler } from './api';
 import type {
@@ -23,6 +23,50 @@ import { PasskeysModal } from './components/PasskeysModal';
 const STORAGE_THEME_KEY = 'termocean_theme';
 const STORAGE_FONT_KEY = 'termocean_font_size';
 const STORAGE_SIDEBAR_KEY = 'termocean_sidebar_open';
+const STORAGE_SESSION_ORDER_KEY = 'web_terminal_session_order';
+
+function loadSavedSessionOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_SESSION_ORDER_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((id): id is string => typeof id === 'string');
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveSessionOrder(order: string[]): void {
+  try {
+    localStorage.setItem(STORAGE_SESSION_ORDER_KEY, JSON.stringify(order));
+  } catch {
+    // ignore
+  }
+}
+
+function reconcileSessionOrder(prevOrder: string[], currentSessions: SessionInfo[]): string[] {
+  const validIds = new Set(currentSessions.map((s) => s.id));
+  const next: string[] = [];
+  const seen = new Set<string>();
+
+  for (const id of prevOrder) {
+    if (validIds.has(id) && !seen.has(id)) {
+      next.push(id);
+      seen.add(id);
+    }
+  }
+  for (const s of currentSessions) {
+    if (!seen.has(s.id)) {
+      next.push(s.id);
+      seen.add(s.id);
+    }
+  }
+  return next;
+}
 
 function loadSavedSidebarOpen(): boolean {
   try {
@@ -67,6 +111,7 @@ export const App: React.FC = () => {
   // Core server data
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessionOrder, setSessionOrder] = useState<string[]>(loadSavedSessionOrder);
   const [initialLoading, setInitialLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -229,6 +274,11 @@ export const App: React.FC = () => {
     try {
       const list = await api.getSessions();
       setSessions(list);
+      setSessionOrder((prev) => {
+        const next = reconcileSessionOrder(prev, list);
+        saveSessionOrder(next);
+        return next;
+      });
       return list;
     } catch {
       return null;
@@ -262,6 +312,11 @@ export const App: React.FC = () => {
             const created = await api.createSession({});
             if (!cancelled && isAuthorizedRef.current) {
               setSessions([created]);
+              setSessionOrder((prev) => {
+                const next = reconcileSessionOrder(prev, [created]);
+                saveSessionOrder(next);
+                return next;
+              });
               setPrimarySessionId(created.id);
             }
           } catch (err) {
@@ -390,6 +445,12 @@ export const App: React.FC = () => {
         setSessions((prev) => {
           if (prev.some((s) => s.id === created.id)) return prev;
           return [...prev, created];
+        });
+        setSessionOrder((prev) => {
+          if (prev.includes(created.id)) return prev;
+          const next = [...prev, created.id];
+          saveSessionOrder(next);
+          return next;
         });
         if (targetPane === 'secondary') {
           setSecondarySessionId(created.id);
@@ -526,6 +587,11 @@ export const App: React.FC = () => {
 
           return remaining;
         });
+        setSessionOrder((prev) => {
+          const next = prev.filter((id) => id !== session.id);
+          saveSessionOrder(next);
+          return next;
+        });
         setPaneStatuses((prev) => {
           const next = { ...prev };
           delete next[session.id];
@@ -547,6 +613,47 @@ export const App: React.FC = () => {
       }
     },
     [executeDeleteSession]
+  );
+
+  const orderedSessions = useMemo(() => {
+    if (sessions.length <= 1) return sessions;
+    const byId = new Map(sessions.map((s) => [s.id, s]));
+    const result: SessionInfo[] = [];
+    const seen = new Set<string>();
+    for (const id of sessionOrder) {
+      const s = byId.get(id);
+      if (s && !seen.has(id)) {
+        result.push(s);
+        seen.add(id);
+      }
+    }
+    for (const s of sessions) {
+      if (!seen.has(s.id)) {
+        result.push(s);
+        seen.add(s.id);
+      }
+    }
+    return result;
+  }, [sessions, sessionOrder]);
+
+  const handleReorderSessions = useCallback(
+    (draggedId: string, targetId: string, position: 'before' | 'after') => {
+      if (!draggedId || !targetId || draggedId === targetId) return;
+      setSessionOrder((prev) => {
+        const baseOrder = reconcileSessionOrder(prev, sessions);
+        if (!baseOrder.includes(draggedId)) return baseOrder;
+
+        const next = baseOrder.filter((id) => id !== draggedId);
+        const targetIdx = next.indexOf(targetId);
+        if (targetIdx === -1) return baseOrder;
+
+        const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+        next.splice(insertIdx, 0, draggedId);
+        saveSessionOrder(next);
+        return next;
+      });
+    },
+    [sessions]
   );
 
   // Pane callbacks
@@ -678,7 +785,7 @@ export const App: React.FC = () => {
         open={sidebarOpen}
         onCloseMobile={() => handleSetSidebarOpen(false)}
         system={system}
-        sessions={sessions}
+        sessions={orderedSessions}
         primarySessionId={primarySessionId}
         secondarySessionId={secondarySessionId}
         splitMode={splitMode}
@@ -691,6 +798,7 @@ export const App: React.FC = () => {
         onOpenInSplit={(id) => void handleOpenInSplit(id)}
         onRenameSession={handleRenameSession}
         onRequestDeleteSession={handleRequestDeleteSession}
+        onReorderSessions={handleReorderSessions}
         onFontSizeChange={handleFontSizeChange}
         onThemeChange={handleThemeChange}
         onDownloadTranscript={handleDownloadTranscript}
@@ -711,7 +819,7 @@ export const App: React.FC = () => {
           <ConsoleToolbar
             sidebarOpen={sidebarOpen}
             onToggleSidebar={handleToggleSidebar}
-            sessions={sessions}
+            sessions={orderedSessions}
             primarySessionId={primarySessionId}
             secondarySessionId={secondarySessionId}
             splitMode={splitMode}
@@ -721,6 +829,7 @@ export const App: React.FC = () => {
             onSelectSession={handleSelectSession}
             onQuickCreateSession={handleQuickCreateSession}
             onRequestDeleteSession={handleRequestDeleteSession}
+            onReorderSessions={handleReorderSessions}
             onToggleSplitMode={() => void handleToggleSplitMode()}
             onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
             onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
@@ -832,7 +941,7 @@ export const App: React.FC = () => {
       <NewSessionModal
         open={newModalOpen}
         system={system}
-        sessions={sessions}
+        sessions={orderedSessions}
         onClose={() => setNewModalOpen(false)}
         onCreate={async (input) => {
           await handleCreateSession(input);

@@ -30,6 +30,7 @@ interface ConsoleToolbarProps {
   onSelectSession: (id: string) => void;
   onQuickCreateSession: () => void;
   onRequestDeleteSession: (session: SessionInfo) => void;
+  onReorderSessions: (draggedId: string, targetId: string, position: 'before' | 'after') => void;
   onToggleSplitMode: () => void;
   onToggleSearch: () => void;
   onSendControlKey: (sequence: string) => void;
@@ -62,6 +63,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   onSelectSession,
   onQuickCreateSession,
   onRequestDeleteSession,
+  onReorderSessions,
   onToggleSplitMode,
   onToggleSearch,
   onSendControlKey,
@@ -73,7 +75,24 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
 }) => {
   const [keysMenuOpen, setKeysMenuOpen] = useState(false);
   const [copiedFlash, setCopiedFlash] = useState(false);
+  const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    targetId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const draggedIdRef = useRef<string | null>(null);
   const keysMenuRef = useRef<HTMLDivElement>(null);
+
+  const clearDragState = () => {
+    draggedIdRef.current = null;
+    setDraggedSessionId(null);
+    setDropIndicator(null);
+  };
+
+  const readDraggedId = (e: React.DragEvent): string =>
+    draggedIdRef.current ||
+    e.dataTransfer.getData('application/x-web-terminal-session') ||
+    e.dataTransfer.getData('text/plain');
 
   useEffect(() => {
     if (!keysMenuOpen) return;
@@ -143,13 +162,75 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 ((focusedPane === 'primary' && isPrimary) ||
                   (focusedPane === 'secondary' && isSecondary)));
 
+            const isDragging = draggedSessionId === session.id;
+            const showDropBefore =
+              dropIndicator?.targetId === session.id && dropIndicator.position === 'before';
+            const showDropAfter =
+              dropIndicator?.targetId === session.id && dropIndicator.position === 'after';
+
             return (
               <div
                 key={session.id}
                 role="tab"
                 aria-selected={isSelected}
+                data-testid={`topbar-tab-${session.id}`}
+                data-session-id={session.id}
+                draggable
                 onClick={() => onSelectSession(session.id)}
-                className={`group h-7 flex items-center gap-1.5 px-2.5 rounded-md text-[12px] cursor-pointer border transition-colors shrink-0 max-w-[180px] ${
+                onDragStart={(e) => {
+                  draggedIdRef.current = session.id;
+                  setDraggedSessionId(session.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  try {
+                    e.dataTransfer.setData('application/x-web-terminal-session', session.id);
+                    e.dataTransfer.setData('text/plain', session.id);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const sourceId = readDraggedId(e);
+                  if (sourceId && sourceId === session.id) {
+                    if (dropIndicator) setDropIndicator(null);
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const position: 'before' | 'after' =
+                    e.clientX > 0 && e.clientX > rect.left + rect.width / 2 ? 'after' : 'before';
+                  if (
+                    !dropIndicator ||
+                    dropIndicator.targetId !== session.id ||
+                    dropIndicator.position !== position
+                  ) {
+                    setDropIndicator({ targetId: session.id, position });
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDropIndicator((prev) => (prev?.targetId === session.id ? null : prev));
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const sourceId = readDraggedId(e);
+                  if (sourceId && sourceId !== session.id) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position: 'before' | 'after' =
+                      dropIndicator && dropIndicator.targetId === session.id
+                        ? dropIndicator.position
+                        : e.clientX > 0 && e.clientX > rect.left + rect.width / 2
+                          ? 'after'
+                          : 'before';
+                    onReorderSessions(sourceId, session.id, position);
+                  }
+                  clearDragState();
+                }}
+                onDragEnd={clearDragState}
+                className={`relative group h-7 flex items-center gap-1.5 px-2.5 rounded-md text-[12px] cursor-pointer border transition-colors shrink-0 max-w-[180px] ${
+                  isDragging ? 'opacity-45' : ''
+                } ${
                   isSelected
                     ? 'bg-[#262d38] text-[#f1f5f9] border-[#384252] font-semibold shadow-[0_-2px_0_0_#0069ff_inset]'
                     : isPrimary || isSecondary
@@ -157,6 +238,18 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                       : 'bg-transparent text-[#94a3b8] border-transparent hover:bg-[#242b35] hover:text-[#e2e8f0] font-medium'
                 }`}
               >
+                {showDropBefore && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -left-[3px] top-0.5 bottom-0.5 w-[2px] rounded-full bg-[#0069ff] shadow-[0_0_6px_rgba(0,105,255,0.85)]"
+                  />
+                )}
+                {showDropAfter && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -right-[3px] top-0.5 bottom-0.5 w-[2px] rounded-full bg-[#0069ff] shadow-[0_0_6px_rgba(0,105,255,0.85)]"
+                  />
+                )}
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     session.status === 'running' ? 'bg-[#15cd72]' : 'bg-amber-400'
@@ -175,6 +268,12 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 )}
                 <button
                   type="button"
+                  draggable={false}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     onRequestDeleteSession(session);

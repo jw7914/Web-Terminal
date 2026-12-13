@@ -40,6 +40,7 @@ interface SidebarProps {
   onOpenInSplit: (id: string) => void;
   onRenameSession: (id: string, name: string) => Promise<void>;
   onRequestDeleteSession: (session: SessionInfo) => void;
+  onReorderSessions: (draggedId: string, targetId: string, position: 'before' | 'after') => void;
   onFontSizeChange: (delta: number) => void;
   onThemeChange: (themeId: TerminalThemeId) => void;
   onDownloadTranscript: () => void;
@@ -71,6 +72,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenInSplit,
   onRenameSession,
   onRequestDeleteSession,
+  onReorderSessions,
   onFontSizeChange,
   onThemeChange,
   onDownloadTranscript,
@@ -80,7 +82,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    targetId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const draggedIdRef = useRef<string | null>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
+
+  const clearDragState = () => {
+    draggedIdRef.current = null;
+    setDraggedSessionId(null);
+    setDropIndicator(null);
+  };
+
+  const readDraggedId = (e: React.DragEvent): string =>
+    draggedIdRef.current ||
+    e.dataTransfer.getData('application/x-web-terminal-session') ||
+    e.dataTransfer.getData('text/plain');
 
   useEffect(() => {
     if (editingId && editInputRef.current) {
@@ -344,12 +363,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     const isSecondary = splitMode && session.id === secondarySessionId;
                     const isActive = isPrimary || isSecondary;
                     const isEditing = editingId === session.id;
+                    const isDragging = draggedSessionId === session.id;
+                    const showDropBefore =
+                      dropIndicator?.targetId === session.id && dropIndicator.position === 'before';
+                    const showDropAfter =
+                      dropIndicator?.targetId === session.id && dropIndicator.position === 'after';
 
                     return (
                       <li key={session.id}>
                         <div
                           role="button"
                           tabIndex={0}
+                          draggable={!isEditing}
                           onClick={() => !isEditing && onSelectSession(session.id)}
                           onDoubleClick={(e) => startRename(session, e)}
                           onKeyDown={(e) => {
@@ -358,8 +383,70 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               onSelectSession(session.id);
                             }
                           }}
+                          onDragStart={(e) => {
+                            if (isEditing) {
+                              e.preventDefault();
+                              return;
+                            }
+                            draggedIdRef.current = session.id;
+                            setDraggedSessionId(session.id);
+                            e.dataTransfer.effectAllowed = 'move';
+                            try {
+                              e.dataTransfer.setData('application/x-web-terminal-session', session.id);
+                              e.dataTransfer.setData('text/plain', session.id);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            const sourceId = readDraggedId(e);
+                            if (sourceId && sourceId === session.id) {
+                              if (dropIndicator) setDropIndicator(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const position: 'before' | 'after' =
+                              e.clientY > 0 && e.clientY > rect.top + rect.height / 2
+                                ? 'after'
+                                : 'before';
+                            if (
+                              !dropIndicator ||
+                              dropIndicator.targetId !== session.id ||
+                              dropIndicator.position !== position
+                            ) {
+                              setDropIndicator({ targetId: session.id, position });
+                            }
+                          }}
+                          onDragLeave={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                              setDropIndicator((prev) =>
+                                prev?.targetId === session.id ? null : prev
+                              );
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const sourceId = readDraggedId(e);
+                            if (sourceId && sourceId !== session.id) {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const position: 'before' | 'after' =
+                                dropIndicator && dropIndicator.targetId === session.id
+                                  ? dropIndicator.position
+                                  : e.clientY > 0 && e.clientY > rect.top + rect.height / 2
+                                    ? 'after'
+                                    : 'before';
+                              onReorderSessions(sourceId, session.id, position);
+                            }
+                            clearDragState();
+                          }}
+                          onDragEnd={clearDragState}
                           data-testid={`sidebar-session-${session.id}`}
+                          data-session-id={session.id}
                           className={`group relative rounded-md px-2.5 py-1.5 transition-colors cursor-pointer border ${
+                            isDragging ? 'opacity-45' : ''
+                          } ${
                             isPrimary
                               ? 'bg-[#0069ff] border-[#3b9eff]/50 text-white shadow-sm'
                               : isSecondary
@@ -367,6 +454,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 : 'bg-transparent border-transparent text-slate-200 hover:bg-white/[0.08]'
                           }`}
                         >
+                          {showDropBefore && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -top-[3px] left-1 right-1 h-[2px] rounded-full bg-[#0069ff] shadow-[0_0_6px_rgba(0,105,255,0.85)]"
+                            />
+                          )}
+                          {showDropAfter && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -bottom-[3px] left-1 right-1 h-[2px] rounded-full bg-[#0069ff] shadow-[0_0_6px_rgba(0,105,255,0.85)]"
+                            />
+                          )}
                           <div className="flex items-center justify-between gap-1.5">
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               <span
@@ -420,6 +519,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               >
                                 <button
                                   type="button"
+                                  draggable={false}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onDragStart={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                  }}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onOpenInSplit(session.id);
@@ -431,6 +536,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  draggable={false}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onDragStart={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                  }}
                                   onClick={(e) => startRename(session, e)}
                                   title="Rename session"
                                   className="p-1 rounded hover:bg-white/20 text-white/80 hover:text-white"
@@ -439,6 +550,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  draggable={false}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onDragStart={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                  }}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onRequestDeleteSession(session);
