@@ -25,7 +25,7 @@ export interface SessionInfo {
   name: string;
   shell: string;
   cwd: string;
-  pid: number;
+  pid: number | null;
   cols: number;
   rows: number;
   createdAt: string | number;
@@ -33,6 +33,8 @@ export interface SessionInfo {
   status: 'running' | 'exited';
   exitCode: number | null;
   attachedClients: number;
+  tmuxSession?: string | null;
+  order?: number;
 }
 
 export type WsServerMessage =

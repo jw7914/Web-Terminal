@@ -8,7 +8,8 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 - **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
 - **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, quick Keys helper menu, and fullscreen mode.
 - **Multi-Session Tabs & Split Pane** — Run multiple independent terminal sessions in tabs and view two sessions side by side in split-pane mode.
-- **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads and reconnects.
+- **MongoDB Session Persistence** — Persists terminal sessions (names, working directories, scrollback history, tab order, and exited status) to MongoDB so sessions automatically restore across server restarts, with graceful in-memory fallback when MongoDB is unavailable.
+- **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads, reconnects, and server restarts.
 - **Terminal Themes & Font Sizing** — Customize color themes and adjust font size directly in the UI.
 - **In-Terminal Search** — Search live scrollback output inside any terminal pane.
 - **Transcript `.txt` Export** — Download ANSI-stripped plain-text transcripts of any session.
@@ -206,6 +207,8 @@ To keep a host-level installation running automatically in the background across
 | `AUTH_SETUP_TOKEN` | *(auto-generated)* | Optional fixed initial bootstrap setup code (used only when zero passkeys are registered) |
 | `AUTH_SESSION_DAYS` | `7` | Signed `wt_session` cookie lifetime in days |
 | `TERMINAL_GUI_TOKEN` | *(disabled)* | Optional shared auth token accepted via `Authorization: Bearer <token>` or `?token=<token>` for scripts/automation |
+| `MONGODB_URI` | `mongodb://127.0.0.1:27017` | MongoDB connection URI for persistent terminal sessions (`false`/`none` to disable and use in-memory only) |
+| `MONGODB_DB` | `web_terminal` | MongoDB database name used to store persisted terminal sessions (`sessions` collection) |
 | `SHELL` | System `$SHELL` (fallback `/bin/bash`, `/bin/sh`) | Default shell executable spawned for new PTY sessions |
 
 ## Security Note
@@ -229,6 +232,7 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 - `GET /api/system` — Host OS, IP addresses, CPU, memory, disk, and load metrics (protected)
 - `GET /api/sessions` — List active and exited PTY sessions (protected)
 - `POST /api/sessions` — Create a new shell or `tmux`-attached PTY session (protected)
+- `PUT /api/sessions/reorder` — Persist custom session tab order (protected)
 - `PATCH /api/sessions/:id` — Rename a session (protected)
 - `DELETE /api/sessions/:id` — Terminate PTY and remove session (protected)
 - `GET /api/sessions/:id/transcript` — Download ANSI-stripped session scrollback `.txt` (protected)

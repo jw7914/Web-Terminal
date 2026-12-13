@@ -18,6 +18,8 @@ WorkingDirectory=%h/Web-Terminal
 Environment="NODE_ENV=production"
 Environment="HOST=0.0.0.0"
 Environment="PORT=3080"
+Environment="MONGODB_URI=mongodb://127.0.0.1:27017"
+Environment="MONGODB_DB=web_terminal"
 # Uncomment to require bearer/query token authentication:
 # Environment="TERMINAL_GUI_TOKEN=change-me"
 Environment="PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

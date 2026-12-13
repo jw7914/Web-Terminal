@@ -195,6 +195,14 @@ export const api = {
     return data.session;
   },
 
+  reorderSessions: async (ids: string[]): Promise<SessionInfo[]> => {
+    const data = await request<{ sessions: SessionInfo[] }>('/api/sessions/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    });
+    return data.sessions ?? [];
+  },
+
   deleteSession: async (id: string): Promise<{ ok: boolean }> => {
     return request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: 'DELETE',

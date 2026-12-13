@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MongoClient } from 'mongodb';
 import { WebSocket } from 'ws';
 
 import { createTerminalServer } from './index.js';
 import { stripAnsi } from './ptyManager.js';
+import { DEFAULT_MONGODB_URI } from './sessionStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -830,6 +832,223 @@ async function runTests() {
     } finally {
       await passkeyServer.close();
       fs.rmSync(authDir, { recursive: true, force: true });
+    }
+
+    // --- MongoDB session persistence tests ---
+    const mongoUri = process.env.MONGODB_URI || DEFAULT_MONGODB_URI;
+    const mongoTestDb = `web_terminal_test_${process.pid}`;
+    let mongoAvailable = false;
+    {
+      const probe = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 2000 });
+      try {
+        await probe.connect();
+        await probe.db('admin').command({ ping: 1 });
+        mongoAvailable = true;
+      } catch {
+        mongoAvailable = false;
+      } finally {
+        await probe.close().catch(() => {});
+      }
+    }
+
+    if (mongoAvailable) {
+      await test('MongoDB persists sessions, live cwd, scrollback, order, exit status, and deletions across restarts', async () => {
+        const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-mongo-test-'));
+        let s1 = null;
+        let s2 = null;
+        let s3 = null;
+        try {
+          // --- Boot Server 1 ---
+          s1 = createTerminalServer({
+            dataDir: persistDir,
+            authRequired: false,
+            autoCreateDefault: false,
+            token: '',
+            mongoUri,
+            mongoDb: mongoTestDb,
+            persistDebounceMs: 100,
+            persistMaxWaitMs: 300,
+          });
+          const init1 = await s1.init();
+          assert.equal(init1.persistence.connected, true);
+          assert.equal(init1.persistence.engine, 'mongodb');
+          assert.equal(init1.persistence.db, mongoTestDb);
+
+          await new Promise((resolve) => s1.server.listen(0, '127.0.0.1', resolve));
+          const p1 = s1.server.address().port;
+          const url1 = `http://127.0.0.1:${p1}`;
+          const wsUrl1 = `ws://127.0.0.1:${p1}`;
+
+          const health1 = await (await fetch(`${url1}/api/health`)).json();
+          assert.equal(health1.persistence.connected, true);
+          assert.equal(health1.persistence.db, mongoTestDb);
+
+          const resA = await fetch(`${url1}/api/sessions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Alpha' }),
+          });
+          assert.equal(resA.status, 201);
+          const sessA = (await resA.json()).session;
+
+          const resB = await fetch(`${url1}/api/sessions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Beta' }),
+          });
+          assert.equal(resB.status, 201);
+          const sessB = (await resB.json()).session;
+
+          // Rename Beta
+          const renameRes = await fetch(`${url1}/api/sessions/${sessB.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Beta Renamed' }),
+          });
+          assert.equal(renameRes.status, 200);
+
+          // Reorder to [Beta, Alpha]
+          const reorderRes = await fetch(`${url1}/api/sessions/reorder`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: [sessB.id, sessA.id] }),
+          });
+          assert.equal(reorderRes.status, 200);
+          const reordered = (await reorderRes.json()).sessions;
+          assert.deepEqual(
+            reordered.map((s) => s.id),
+            [sessB.id, sessA.id]
+          );
+
+          // Run cd /tmp + marker in Beta (use printf split so PTY input echo doesn't match prematurely)
+          const { ws: wsB } = await connectWs(`${wsUrl1}/ws/terminal/${sessB.id}`);
+          await wsB.waitFor((m) => m.type === 'history');
+          wsB.send(
+            JSON.stringify({
+              type: 'input',
+              data: "cd /tmp && printf 'MONGO_PERSIST_%s\\n' 'MARKER_12345'\r",
+            })
+          );
+          await wsB.waitFor(() => wsB.getOutputText().includes('MONGO_PERSIST_MARKER_12345'), 5000, 'Beta marker');
+          wsB.close();
+
+          // Exit Alpha with exit code 7
+          const { ws: wsA } = await connectWs(`${wsUrl1}/ws/terminal/${sessA.id}`);
+          await wsA.waitFor((m) => m.type === 'history');
+          wsA.send(JSON.stringify({ type: 'input', data: 'echo ALPHA_BYE_777 && exit 7\r' }));
+          const exitMsg = await wsA.waitFor((m) => m.type === 'exit', 5000, 'Alpha exit');
+          assert.equal(exitMsg.exitCode, 7);
+          wsA.close();
+
+          // Graceful shutdown flushes state to MongoDB without deleting records
+          await s1.close();
+          s1 = null;
+
+          // --- Boot Server 2 (should restore both sessions from MongoDB) ---
+          s2 = createTerminalServer({
+            dataDir: persistDir,
+            authRequired: false,
+            autoCreateDefault: false,
+            token: '',
+            mongoUri,
+            mongoDb: mongoTestDb,
+            persistDebounceMs: 100,
+            persistMaxWaitMs: 300,
+          });
+          const init2 = await s2.init();
+          assert.equal(init2.restored.restoredCount, 2);
+          assert.equal(init2.restored.runningCount, 1);
+          assert.equal(init2.restored.exitedCount, 1);
+
+          await new Promise((resolve) => s2.server.listen(0, '127.0.0.1', resolve));
+          const p2 = s2.server.address().port;
+          const url2 = `http://127.0.0.1:${p2}`;
+          const wsUrl2 = `ws://127.0.0.1:${p2}`;
+
+          const list2 = (await (await fetch(`${url2}/api/sessions`)).json()).sessions;
+          assert.equal(list2.length, 2);
+          assert.deepEqual(
+            list2.map((s) => s.id),
+            [sessB.id, sessA.id]
+          );
+          assert.equal(list2[0].name, 'Beta Renamed');
+          assert.equal(list2[0].status, 'running');
+          assert.equal(list2[0].cwd, '/tmp');
+          assert.equal(list2[1].name, 'Alpha');
+          assert.equal(list2[1].status, 'exited');
+          assert.equal(list2[1].exitCode, 7);
+
+          // Verify Beta replays old scrollback AND is live in /tmp
+          const { ws: wsB2 } = await connectWs(`${wsUrl2}/ws/terminal/${sessB.id}`);
+          const histB2 = await wsB2.waitFor((m) => m.type === 'history', 5000, 'Beta restored history');
+          assert.ok(
+            histB2.data.includes('MONGO_PERSIST_MARKER_12345'),
+            'Expected restored history to contain prior scrollback marker'
+          );
+          wsB2.send(
+            JSON.stringify({
+              type: 'input',
+              data: "pwd && printf 'RESTORED_%s\\n' 'LIVE_OK'\r",
+            })
+          );
+          await wsB2.waitFor(
+            () => wsB2.getOutputText().includes('/tmp') && wsB2.getOutputText().includes('RESTORED_LIVE_OK'),
+            5000,
+            'Beta live pwd after restore'
+          );
+          wsB2.close();
+
+          // Verify Alpha transcript is still downloadable after restart
+          const trRes = await fetch(`${url2}/api/sessions/${sessA.id}/transcript`);
+          assert.equal(trRes.status, 200);
+          const trText = await trRes.text();
+          assert.ok(trText.includes('ALPHA_BYE_777'));
+
+          // Delete Alpha explicitly -> must be removed from MongoDB
+          const delA = await fetch(`${url2}/api/sessions/${sessA.id}`, { method: 'DELETE' });
+          assert.equal(delA.status, 200);
+          await s2.ptyManager.flush();
+
+          await s2.close();
+          s2 = null;
+
+          // --- Boot Server 3 (only Beta should remain) ---
+          s3 = createTerminalServer({
+            dataDir: persistDir,
+            authRequired: false,
+            autoCreateDefault: false,
+            token: '',
+            mongoUri,
+            mongoDb: mongoTestDb,
+          });
+          const init3 = await s3.init();
+          assert.equal(init3.restored.restoredCount, 1);
+          assert.equal(init3.restored.runningCount, 1);
+          assert.equal(init3.restored.exitedCount, 0);
+
+          const remaining = s3.ptyManager.listSessions();
+          assert.equal(remaining.length, 1);
+          assert.equal(remaining[0].id, sessB.id);
+          assert.equal(remaining[0].name, 'Beta Renamed');
+
+          await s3.close();
+          s3 = null;
+        } finally {
+          if (s1) await s1.close().catch(() => {});
+          if (s2) await s2.close().catch(() => {});
+          if (s3) await s3.close().catch(() => {});
+          fs.rmSync(persistDir, { recursive: true, force: true });
+          const cleanup = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 2000 });
+          try {
+            await cleanup.connect();
+            await cleanup.db(mongoTestDb).dropDatabase();
+          } finally {
+            await cleanup.close().catch(() => {});
+          }
+        }
+      });
+    } else {
+      console.log('  - (skipped MongoDB persistence test: MongoDB not reachable)');
     }
 
     console.log(`\nAll ${passed} backend tests passed!`);

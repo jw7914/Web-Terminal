@@ -8,6 +8,12 @@ import { WebSocketServer } from 'ws';
 
 import { AuthManager, resolveDataDir } from './auth.js';
 import { PtyManager } from './ptyManager.js';
+import {
+  DEFAULT_MONGODB_DB,
+  DEFAULT_MONGODB_URI,
+  MongoSessionStore,
+  isMongoDisabled,
+} from './sessionStore.js';
 import { SnippetsStore } from './snippetsStore.js';
 import { getSystemInfo, getTmuxInfo } from './systemInfo.js';
 
@@ -45,15 +51,69 @@ export function createTerminalServer(options = {}) {
     sessionDays: options.sessionDays,
   });
 
-  const ptyManager = new PtyManager();
+  const mongoUri = options.mongoUri !== undefined ? options.mongoUri : process.env.MONGODB_URI ?? '';
+  const mongoDb = options.mongoDb ?? process.env.MONGODB_DB ?? DEFAULT_MONGODB_DB;
+  const sessionStore =
+    options.sessionStore !== undefined
+      ? options.sessionStore
+      : isMongoDisabled(mongoUri)
+        ? null
+        : new MongoSessionStore({
+            uri: mongoUri,
+            dbName: mongoDb,
+            collectionName: options.mongoCollection,
+          });
+
+  const ptyManager = new PtyManager({
+    sessionStore,
+    ...(options.persistDebounceMs !== undefined
+      ? { persistDebounceMs: options.persistDebounceMs }
+      : {}),
+    ...(options.persistMaxWaitMs !== undefined
+      ? { persistMaxWaitMs: options.persistMaxWaitMs }
+      : {}),
+  });
   const snippetsStore = new SnippetsStore(snippetsPath);
 
-  if (autoCreateDefault && ptyManager.listSessions().length === 0) {
-    try {
-      ptyManager.createSession();
-    } catch (err) {
-      console.error('[server] Failed to auto-create default session:', err.message);
+  function ensureDefaultSession() {
+    if (autoCreateDefault && ptyManager.listSessions().length === 0) {
+      try {
+        ptyManager.createSession();
+      } catch (err) {
+        console.error('[server] Failed to auto-create default session:', err.message);
+      }
     }
+  }
+
+  // If no async persistence store is configured, create default session synchronously for backwards compatibility
+  if (!sessionStore) {
+    ensureDefaultSession();
+  }
+
+  let initPromise = null;
+  async function init() {
+    if (initPromise) return initPromise;
+    initPromise = (async () => {
+      let restored = { restoredCount: 0, runningCount: 0, exitedCount: 0 };
+      if (sessionStore) {
+        try {
+          await sessionStore.connect();
+          restored = await ptyManager.restoreSessions();
+        } catch (err) {
+          console.error(
+            `[Web-Terminal] MongoDB session persistence unavailable (${err?.message || err}); falling back to in-memory sessions.`
+          );
+        }
+      }
+      ensureDefaultSession();
+      return {
+        persistence: sessionStore
+          ? sessionStore.getStatus()
+          : { enabled: false, engine: 'memory', connected: false },
+        restored,
+      };
+    })();
+    return initPromise;
   }
 
   const app = express();
@@ -68,6 +128,9 @@ export function createTerminalServer(options = {}) {
     res.json({
       ok: true,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+      persistence: sessionStore
+        ? sessionStore.getStatus()
+        : { enabled: false, engine: 'memory', connected: false },
     });
   });
 
@@ -165,6 +228,15 @@ export function createTerminalServer(options = {}) {
       const { name, cwd, shell, cols, rows, tmuxSession } = req.body || {};
       const session = ptyManager.createSession({ name, cwd, shell, cols, rows, tmuxSession });
       res.status(201).json({ session });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/sessions/reorder', (req, res, next) => {
+    try {
+      const sessions = ptyManager.reorderSessions(req.body?.ids);
+      res.json({ sessions });
     } catch (err) {
       next(err);
     }
@@ -382,7 +454,10 @@ export function createTerminalServer(options = {}) {
 
   async function close() {
     clearInterval(heartbeatInterval);
-    ptyManager.destroyAll();
+    await ptyManager.shutdown();
+    if (sessionStore) {
+      await sessionStore.close();
+    }
     for (const ws of wss.clients) {
       try {
         ws.terminate();
@@ -399,8 +474,10 @@ export function createTerminalServer(options = {}) {
     server,
     wss,
     ptyManager,
+    sessionStore,
     snippetsStore,
     authManager,
+    init,
     close,
   };
 }
@@ -410,14 +487,32 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
   const host = process.env.HOST || '0.0.0.0';
   const port = Number(process.env.PORT) || 3080;
+  const mongoUri =
+    process.env.MONGODB_URI !== undefined ? process.env.MONGODB_URI : DEFAULT_MONGODB_URI;
+  const mongoDb = process.env.MONGODB_DB || DEFAULT_MONGODB_DB;
 
-  const instance = createTerminalServer();
+  const instance = createTerminalServer({ mongoUri, mongoDb });
+  const initResult = await instance.init();
+
   instance.server.listen(port, host, async () => {
     const sys = await getSystemInfo().catch(() => null);
     console.log(`[Web-Terminal] Listening on http://${host}:${port} (engine: ${instance.ptyManager.engine})`);
     console.log(`[Web-Terminal] Local:     http://127.0.0.1:${port}`);
     if (sys?.tailscaleIp) {
       console.log(`[Web-Terminal] Tailscale: http://${sys.tailscaleIp}:${port}`);
+    }
+
+    if (initResult.persistence.connected) {
+      const { restoredCount, runningCount, exitedCount } = initResult.restored;
+      console.log(
+        `[Web-Terminal] Sessions:  MongoDB persistence active (db: ${initResult.persistence.db}, restored: ${restoredCount} [${runningCount} running, ${exitedCount} exited])`
+      );
+    } else if (initResult.persistence.enabled) {
+      console.log(
+        `[Web-Terminal] Sessions:  In-memory fallback (MongoDB unreachable: ${initResult.persistence.error || 'unknown error'})`
+      );
+    } else {
+      console.log('[Web-Terminal] Sessions:  In-memory only (MONGODB_URI disabled)');
     }
 
     const authSummary = instance.authManager.getSummary();

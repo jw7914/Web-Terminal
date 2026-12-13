@@ -274,11 +274,9 @@ export const App: React.FC = () => {
     try {
       const list = await api.getSessions();
       setSessions(list);
-      setSessionOrder((prev) => {
-        const next = reconcileSessionOrder(prev, list);
-        saveSessionOrder(next);
-        return next;
-      });
+      const serverOrder = list.map((s) => s.id);
+      setSessionOrder(serverOrder);
+      saveSessionOrder(serverOrder);
       return list;
     } catch {
       return null;
@@ -639,21 +637,22 @@ export const App: React.FC = () => {
   const handleReorderSessions = useCallback(
     (draggedId: string, targetId: string, position: 'before' | 'after') => {
       if (!draggedId || !targetId || draggedId === targetId) return;
-      setSessionOrder((prev) => {
-        const baseOrder = reconcileSessionOrder(prev, sessions);
-        if (!baseOrder.includes(draggedId)) return baseOrder;
+      const baseOrder = reconcileSessionOrder(sessionOrder, sessions);
+      if (!baseOrder.includes(draggedId)) return;
 
-        const next = baseOrder.filter((id) => id !== draggedId);
-        const targetIdx = next.indexOf(targetId);
-        if (targetIdx === -1) return baseOrder;
+      const next = baseOrder.filter((id) => id !== draggedId);
+      const targetIdx = next.indexOf(targetId);
+      if (targetIdx === -1) return;
 
-        const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
-        next.splice(insertIdx, 0, draggedId);
-        saveSessionOrder(next);
-        return next;
+      const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+      next.splice(insertIdx, 0, draggedId);
+      setSessionOrder(next);
+      saveSessionOrder(next);
+      void api.reorderSessions(next).catch(() => {
+        // Non-fatal: local order is already updated and next poll will reconcile
       });
     },
-    [sessions]
+    [sessionOrder, sessions]
   );
 
   // Pane callbacks

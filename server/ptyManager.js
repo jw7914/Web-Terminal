@@ -74,7 +74,7 @@ function resolveCwd(requestedCwd) {
   return fallback;
 }
 
-function resolveShell(requestedShell) {
+function resolveShell(requestedShell, { allowFallback = false } = {}) {
   if (!requestedShell || typeof requestedShell !== 'string') {
     return resolveDefaultShell();
   }
@@ -82,25 +82,78 @@ function resolveShell(requestedShell) {
   if (!trimmed) return resolveDefaultShell();
   // Disallow whitespace/control chars in shell binary path
   if (/[\s\0]/.test(trimmed)) {
+    if (allowFallback) return resolveDefaultShell();
     throw Object.assign(new Error('Invalid shell path'), { statusCode: 400 });
   }
   if (!fs.existsSync(trimmed)) {
+    if (allowFallback) return resolveDefaultShell();
     throw Object.assign(new Error(`Shell not found: ${trimmed}`), { statusCode: 400 });
   }
   return trimmed;
 }
 
+function readLiveCwd(pid, fallback) {
+  if (!pid || process.platform !== 'linux') return fallback;
+  try {
+    const live = fs.readlinkSync(`/proc/${pid}/cwd`);
+    if (live && fs.existsSync(live)) {
+      return live;
+    }
+  } catch {
+    // Process may have exited or /proc may be inaccessible
+  }
+  return fallback;
+}
+
+function trimScrollback(text, maxBytes) {
+  if (!text) return '';
+  const byteLen = Buffer.byteLength(text, 'utf8');
+  if (byteLen <= maxBytes) return text;
+  const buf = Buffer.from(text, 'utf8');
+  let start = buf.length - maxBytes;
+  // Advance past UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte char
+  while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
+    start++;
+  }
+  return buf.subarray(start).toString('utf8');
+}
+
 export class PtyManager {
-  constructor({ maxScrollbackBytes = MAX_SCROLLBACK_BYTES } = {}) {
+  constructor({
+    maxScrollbackBytes = MAX_SCROLLBACK_BYTES,
+    sessionStore = null,
+    persistDebounceMs = 1500,
+    persistMaxWaitMs = 3000,
+  } = {}) {
     this.sessions = new Map();
     this.maxScrollbackBytes = maxScrollbackBytes;
+    this.sessionStore = sessionStore;
+    this.persistDebounceMs = persistDebounceMs;
+    this.persistMaxWaitMs = persistMaxWaitMs;
+
+    this._persistTimers = new Map();
+    this._persistFirstDirty = new Map();
+    this._pendingWrites = new Set();
+    this._shuttingDown = false;
   }
 
   get engine() {
     return 'node-pty';
   }
 
+  _hasConnectedStore() {
+    return Boolean(this.sessionStore && this.sessionStore.connected);
+  }
+
+  _refreshLiveCwd(record) {
+    if (record.status === 'running' && !record.tmuxSession && record.pid) {
+      record.cwd = readLiveCwd(record.pid, record.cwd);
+    }
+    return record.cwd;
+  }
+
   _serialize(record) {
+    this._refreshLiveCwd(record);
     return {
       id: record.id,
       name: record.name,
@@ -115,22 +168,109 @@ export class PtyManager {
       exitCode: record.exitCode,
       attachedClients: record.clients.size,
       tmuxSession: record.tmuxSession,
+      order: record.order,
     };
+  }
+
+  _toStoreDoc(record) {
+    this._refreshLiveCwd(record);
+    return {
+      id: record.id,
+      name: record.name,
+      shell: record.shell,
+      cwd: record.cwd,
+      pid: record.pid,
+      cols: record.cols,
+      rows: record.rows,
+      createdAt: record.createdAt,
+      lastActivityAt: record.lastActivityAt,
+      status: record.status,
+      exitCode: record.exitCode,
+      signal: record.signal,
+      tmuxSession: record.tmuxSession,
+      scrollback: record.scrollback,
+      order: record.order,
+    };
+  }
+
+  _enqueueWrite(fn) {
+    if (!this._hasConnectedStore()) return Promise.resolve();
+    const p = Promise.resolve()
+      .then(fn)
+      .catch((err) => {
+        console.error('[ptyManager] Session persistence write error:', err?.message || err);
+      })
+      .finally(() => {
+        this._pendingWrites.delete(p);
+      });
+    this._pendingWrites.add(p);
+    return p;
+  }
+
+  _cancelPersistTimer(id) {
+    const timer = this._persistTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this._persistTimers.delete(id);
+    }
+    this._persistFirstDirty.delete(id);
+  }
+
+  _persistNow(record) {
+    if (!record) return Promise.resolve();
+    this._cancelPersistTimer(record.id);
+    if (!this._hasConnectedStore()) return Promise.resolve();
+    const doc = this._toStoreDoc(record);
+    return this._enqueueWrite(() => this.sessionStore.saveSession(doc));
+  }
+
+  _schedulePersist(id) {
+    if (!this._hasConnectedStore() || this._shuttingDown) return;
+
+    const now = Date.now();
+    if (!this._persistFirstDirty.has(id)) {
+      this._persistFirstDirty.set(id, now);
+    }
+    const elapsed = now - this._persistFirstDirty.get(id);
+
+    const existing = this._persistTimers.get(id);
+    if (existing) {
+      clearTimeout(existing);
+      this._persistTimers.delete(id);
+    }
+
+    const delay =
+      elapsed >= this.persistMaxWaitMs
+        ? 0
+        : Math.min(this.persistDebounceMs, Math.max(0, this.persistMaxWaitMs - elapsed));
+
+    const timer = setTimeout(() => {
+      this._persistTimers.delete(id);
+      this._persistFirstDirty.delete(id);
+      const record = this.sessions.get(id);
+      if (record && !this._shuttingDown) {
+        this._persistNow(record);
+      }
+    }, delay);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    this._persistTimers.set(id, timer);
+  }
+
+  _nextOrder() {
+    let maxOrder = -1;
+    for (const record of this.sessions.values()) {
+      if (typeof record.order === 'number' && record.order > maxOrder) {
+        maxOrder = record.order;
+      }
+    }
+    return maxOrder + 1;
   }
 
   _appendScrollback(record, chunk) {
     if (!chunk) return;
-    record.scrollback += chunk;
-    const byteLen = Buffer.byteLength(record.scrollback, 'utf8');
-    if (byteLen > this.maxScrollbackBytes) {
-      const buf = Buffer.from(record.scrollback, 'utf8');
-      let start = buf.length - this.maxScrollbackBytes;
-      // Advance past UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte char
-      while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
-        start++;
-      }
-      record.scrollback = buf.subarray(start).toString('utf8');
-    }
+    record.scrollback = trimScrollback(record.scrollback + chunk, this.maxScrollbackBytes);
   }
 
   _broadcast(record, payload) {
@@ -146,8 +286,200 @@ export class PtyManager {
     }
   }
 
+  _spawnPtyProcess({ shell, tmuxSession, cwd, cols, rows, allowShellFallback = false }) {
+    let resolvedTmux = null;
+    let file;
+    let args = [];
+    let shellLabel;
+
+    if (tmuxSession !== undefined && tmuxSession !== null && String(tmuxSession).trim() !== '') {
+      const candidate = String(tmuxSession).trim();
+      if (candidate.length > 64 || !TMUX_NAME_RE.test(candidate)) {
+        throw Object.assign(
+          new Error('Invalid tmuxSession name (allowed: letters, digits, ., _, -)'),
+          { statusCode: 400 }
+        );
+      }
+      resolvedTmux = candidate;
+      file = fs.existsSync('/usr/bin/tmux') ? '/usr/bin/tmux' : 'tmux';
+      args = ['new-session', '-A', '-s', resolvedTmux];
+      shellLabel = `tmux:${resolvedTmux}`;
+    } else {
+      file = resolveShell(shell, { allowFallback: allowShellFallback });
+      shellLabel = file;
+    }
+
+    const env = { ...process.env };
+    delete env.TMUX;
+    delete env.TMUX_PANE;
+    env.TERM = 'xterm-256color';
+    env.COLORTERM = 'truecolor';
+    if (!env.LANG) env.LANG = 'en_US.UTF-8';
+
+    let ptyProcess;
+    try {
+      ptyProcess = pty.spawn(file, args, {
+        name: 'xterm-256color',
+        cols,
+        rows,
+        cwd,
+        env,
+      });
+    } catch (err) {
+      throw Object.assign(new Error(`Failed to spawn terminal: ${err.message}`), {
+        statusCode: 500,
+      });
+    }
+
+    return { ptyProcess, shellLabel, tmuxSession: resolvedTmux };
+  }
+
+  _wirePtyListeners(record, ptyProcess) {
+    ptyProcess.onData((data) => {
+      record.lastActivityAt = new Date().toISOString();
+      this._appendScrollback(record, data);
+      this._broadcast(record, { type: 'output', data });
+      this._schedulePersist(record.id);
+    });
+
+    ptyProcess.onExit(({ exitCode, signal }) => {
+      if (this._shuttingDown || record._detachedForShutdown) {
+        return;
+      }
+      record.status = 'exited';
+      record.exitCode = typeof exitCode === 'number' ? exitCode : null;
+      record.signal = signal ?? null;
+      record.lastActivityAt = new Date().toISOString();
+      this._persistNow(record);
+      this._broadcast(record, {
+        type: 'exit',
+        exitCode: record.exitCode,
+        ...(signal ? { signal } : {}),
+      });
+    });
+  }
+
+  async restoreSessions() {
+    if (!this._hasConnectedStore()) {
+      return { restoredCount: 0, runningCount: 0, exitedCount: 0 };
+    }
+
+    let docs = [];
+    try {
+      docs = await this.sessionStore.loadAll();
+    } catch (err) {
+      console.error('[ptyManager] Failed to load persisted sessions:', err?.message || err);
+      return { restoredCount: 0, runningCount: 0, exitedCount: 0 };
+    }
+
+    let runningCount = 0;
+    let exitedCount = 0;
+
+    for (let i = 0; i < docs.length; i += 1) {
+      const doc = docs[i];
+      if (!doc?.id || this.sessions.has(doc.id)) continue;
+
+      const cols = clamp(doc.cols, 20, 500, 100);
+      const rows = clamp(doc.rows, 5, 200, 30);
+      const cwd = resolveCwd(doc.cwd);
+      const scrollback = trimScrollback(
+        typeof doc.scrollback === 'string' ? doc.scrollback : '',
+        this.maxScrollbackBytes
+      );
+      const createdAt = doc.createdAt || new Date().toISOString();
+      const lastActivityAt = doc.lastActivityAt || createdAt;
+      const order = typeof doc.order === 'number' ? doc.order : i;
+      const name =
+        typeof doc.name === 'string' && doc.name.trim()
+          ? doc.name.trim()
+          : this.nextAvailableConsoleName();
+
+      if (doc.status === 'running') {
+        try {
+          const { ptyProcess, shellLabel, tmuxSession } = this._spawnPtyProcess({
+            shell: doc.shell,
+            tmuxSession: doc.tmuxSession,
+            cwd,
+            cols,
+            rows,
+            allowShellFallback: true,
+          });
+
+          const record = {
+            id: doc.id,
+            name,
+            shell: shellLabel,
+            cwd,
+            pid: ptyProcess.pid,
+            cols,
+            rows,
+            createdAt,
+            lastActivityAt,
+            status: 'running',
+            exitCode: null,
+            signal: null,
+            tmuxSession,
+            order,
+            pty: ptyProcess,
+            scrollback,
+            clients: new Set(),
+            _detachedForShutdown: false,
+          };
+
+          this._wirePtyListeners(record, ptyProcess);
+          this.sessions.set(record.id, record);
+          this._persistNow(record);
+          runningCount += 1;
+          continue;
+        } catch (err) {
+          console.error(
+            `[ptyManager] Failed to respawn persisted session "${name}" (${doc.id}):`,
+            err?.message || err
+          );
+          // Fall through and restore as exited so scrollback history is still preserved
+        }
+      }
+
+      const exitedRecord = {
+        id: doc.id,
+        name,
+        shell: typeof doc.shell === 'string' && doc.shell ? doc.shell : resolveDefaultShell(),
+        cwd,
+        pid: typeof doc.pid === 'number' ? doc.pid : null,
+        cols,
+        rows,
+        createdAt,
+        lastActivityAt,
+        status: 'exited',
+        exitCode: typeof doc.exitCode === 'number' ? doc.exitCode : null,
+        signal: doc.signal ?? null,
+        tmuxSession: doc.tmuxSession ?? null,
+        order,
+        pty: null,
+        scrollback,
+        clients: new Set(),
+        _detachedForShutdown: false,
+      };
+      this.sessions.set(exitedRecord.id, exitedRecord);
+      exitedCount += 1;
+    }
+
+    await this.flush();
+    return {
+      restoredCount: runningCount + exitedCount,
+      runningCount,
+      exitedCount,
+    };
+  }
+
   listSessions() {
-    return Array.from(this.sessions.values()).map((r) => this._serialize(r));
+    return Array.from(this.sessions.values())
+      .sort((a, b) => {
+        const orderDiff = (a.order ?? 0) - (b.order ?? 0);
+        if (orderDiff !== 0) return orderDiff;
+        return String(a.createdAt).localeCompare(String(b.createdAt));
+      })
+      .map((r) => this._serialize(r));
   }
 
   getSession(id) {
@@ -174,54 +506,18 @@ export class PtyManager {
     const rows = clamp(options.rows, 5, 200, 30);
     const cwd = resolveCwd(options.cwd);
 
-    let tmuxSession = null;
-    let file;
-    let args = [];
-    let shellLabel;
-
-    if (options.tmuxSession !== undefined && options.tmuxSession !== null && String(options.tmuxSession).trim() !== '') {
-      const candidate = String(options.tmuxSession).trim();
-      if (candidate.length > 64 || !TMUX_NAME_RE.test(candidate)) {
-        throw Object.assign(
-          new Error('Invalid tmuxSession name (allowed: letters, digits, ., _, -)'),
-          { statusCode: 400 }
-        );
-      }
-      tmuxSession = candidate;
-      file = fs.existsSync('/usr/bin/tmux') ? '/usr/bin/tmux' : 'tmux';
-      args = ['new-session', '-A', '-s', tmuxSession];
-      shellLabel = `tmux:${tmuxSession}`;
-    } else {
-      file = resolveShell(options.shell);
-      shellLabel = file;
-    }
+    const { ptyProcess, shellLabel, tmuxSession } = this._spawnPtyProcess({
+      shell: options.shell,
+      tmuxSession: options.tmuxSession,
+      cwd,
+      cols,
+      rows,
+    });
 
     const id = crypto.randomBytes(6).toString('hex');
     const customName = typeof options.name === 'string' ? options.name.trim() : '';
     const name =
       customName || (tmuxSession ? `tmux: ${tmuxSession}` : this.nextAvailableConsoleName());
-
-    const env = { ...process.env };
-    delete env.TMUX;
-    delete env.TMUX_PANE;
-    env.TERM = 'xterm-256color';
-    env.COLORTERM = 'truecolor';
-    if (!env.LANG) env.LANG = 'en_US.UTF-8';
-
-    let ptyProcess;
-    try {
-      ptyProcess = pty.spawn(file, args, {
-        name: 'xterm-256color',
-        cols,
-        rows,
-        cwd,
-        env,
-      });
-    } catch (err) {
-      throw Object.assign(new Error(`Failed to spawn terminal: ${err.message}`), {
-        statusCode: 500,
-      });
-    }
 
     const now = new Date().toISOString();
     const record = {
@@ -238,30 +534,16 @@ export class PtyManager {
       exitCode: null,
       signal: null,
       tmuxSession,
+      order: this._nextOrder(),
       pty: ptyProcess,
       scrollback: '',
       clients: new Set(),
+      _detachedForShutdown: false,
     };
 
-    ptyProcess.onData((data) => {
-      record.lastActivityAt = new Date().toISOString();
-      this._appendScrollback(record, data);
-      this._broadcast(record, { type: 'output', data });
-    });
-
-    ptyProcess.onExit(({ exitCode, signal }) => {
-      record.status = 'exited';
-      record.exitCode = typeof exitCode === 'number' ? exitCode : null;
-      record.signal = signal ?? null;
-      record.lastActivityAt = new Date().toISOString();
-      this._broadcast(record, {
-        type: 'exit',
-        exitCode: record.exitCode,
-        ...(signal ? { signal } : {}),
-      });
-    });
-
+    this._wirePtyListeners(record, ptyProcess);
     this.sessions.set(id, record);
+    this._persistNow(record);
     return this._serialize(record);
   }
 
@@ -276,12 +558,54 @@ export class PtyManager {
     }
     record.name = trimmed;
     record.lastActivityAt = new Date().toISOString();
+    this._enqueueWrite(() =>
+      this.sessionStore.updateFields(id, {
+        name: record.name,
+        lastActivityAt: record.lastActivityAt,
+      })
+    );
     return this._serialize(record);
+  }
+
+  reorderSessions(orderedIds) {
+    if (!Array.isArray(orderedIds)) {
+      throw Object.assign(new Error('ids must be an array of session IDs'), { statusCode: 400 });
+    }
+
+    const currentSorted = this.listSessions().map((s) => s.id);
+    const fullOrder = [];
+    const seen = new Set();
+
+    for (const rawId of orderedIds) {
+      if (typeof rawId === 'string' && this.sessions.has(rawId) && !seen.has(rawId)) {
+        fullOrder.push(rawId);
+        seen.add(rawId);
+      }
+    }
+    for (const id of currentSorted) {
+      if (!seen.has(id)) {
+        fullOrder.push(id);
+        seen.add(id);
+      }
+    }
+
+    fullOrder.forEach((id, idx) => {
+      const record = this.sessions.get(id);
+      if (record) {
+        record.order = idx;
+      }
+    });
+
+    this._enqueueWrite(() => this.sessionStore.updateOrder(fullOrder));
+    return this.listSessions();
   }
 
   deleteSession(id) {
     const record = this.sessions.get(id);
     if (!record) return false;
+
+    this._cancelPersistTimer(id);
+    record._detachedForShutdown = true;
 
     for (const ws of record.clients) {
       try {
@@ -292,7 +616,7 @@ export class PtyManager {
     }
     record.clients.clear();
 
-    if (record.status === 'running') {
+    if (record.status === 'running' && record.pty) {
       try {
         record.pty.kill('SIGHUP');
       } catch {
@@ -305,6 +629,7 @@ export class PtyManager {
     }
 
     this.sessions.delete(id);
+    this._enqueueWrite(() => this.sessionStore.deleteSession(id));
     return true;
   }
 
@@ -326,7 +651,7 @@ export class PtyManager {
 
   writeInput(id, data) {
     const record = this.sessions.get(id);
-    if (!record || record.status !== 'running') return false;
+    if (!record || record.status !== 'running' || !record.pty) return false;
     if (typeof data !== 'string' || data.length === 0) return true;
     record.lastActivityAt = new Date().toISOString();
     record.pty.write(data);
@@ -335,7 +660,7 @@ export class PtyManager {
 
   resize(id, cols, rows) {
     const record = this.sessions.get(id);
-    if (!record || record.status !== 'running') return false;
+    if (!record || record.status !== 'running' || !record.pty) return false;
     const nextCols = clamp(cols, 20, 500, record.cols);
     const nextRows = clamp(rows, 5, 200, record.rows);
     if (nextCols === record.cols && nextRows === record.rows) {
@@ -346,6 +671,7 @@ export class PtyManager {
       record.cols = nextCols;
       record.rows = nextRows;
       record.lastActivityAt = new Date().toISOString();
+      this._schedulePersist(id);
       return true;
     } catch {
       return false;
@@ -356,6 +682,13 @@ export class PtyManager {
     const record = this.sessions.get(id);
     if (!record) return false;
     record.scrollback = '';
+    this._cancelPersistTimer(id);
+    this._enqueueWrite(() =>
+      this.sessionStore.updateFields(id, {
+        scrollback: '',
+        lastActivityAt: record.lastActivityAt,
+      })
+    );
     return true;
   }
 
@@ -366,6 +699,63 @@ export class PtyManager {
       name: record.name,
       text: stripAnsi(record.scrollback),
     };
+  }
+
+  async flush() {
+    const dirtyIds = Array.from(this._persistTimers.keys());
+    for (const id of dirtyIds) {
+      const record = this.sessions.get(id);
+      if (record) {
+        this._persistNow(record);
+      } else {
+        this._cancelPersistTimer(id);
+      }
+    }
+    while (this._pendingWrites.size > 0) {
+      const batch = Array.from(this._pendingWrites);
+      await Promise.allSettled(batch);
+    }
+  }
+
+  async shutdown() {
+    this._shuttingDown = true;
+
+    for (const id of Array.from(this._persistTimers.keys())) {
+      this._cancelPersistTimer(id);
+    }
+
+    // Flush final live cwd + scrollback for all sessions BEFORE killing PTYs
+    if (this._hasConnectedStore()) {
+      for (const record of this.sessions.values()) {
+        this._persistNow(record);
+      }
+      await this.flush();
+    }
+
+    for (const record of this.sessions.values()) {
+      record._detachedForShutdown = true;
+      for (const ws of record.clients) {
+        try {
+          ws.close(1001, 'Server shutting down');
+        } catch {
+          // ignore
+        }
+      }
+      record.clients.clear();
+      if (record.status === 'running' && record.pty) {
+        try {
+          record.pty.kill('SIGHUP');
+        } catch {
+          try {
+            record.pty.kill();
+          } catch {
+            // already exited
+          }
+        }
+      }
+    }
+
+    this.sessions.clear();
   }
 
   destroyAll() {

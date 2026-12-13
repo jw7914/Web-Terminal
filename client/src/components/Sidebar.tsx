@@ -580,7 +580,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             >
                               {basename(session.shell)}
                             </span>
-                            {session.pid > 0 && (
+                            {session.pid !== null && session.pid > 0 && (
                               <span
                                 className={`text-[9.5px] font-mono px-1.5 py-0.2 rounded ${
                                   isPrimary
