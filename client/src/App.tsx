@@ -1,0 +1,751 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Terminal, Plus, AlertCircle, X } from 'lucide-react';
+import { api } from './api';
+import type {
+  CreateSessionInput,
+  CreateSnippetInput,
+  PaneStatus,
+  SessionInfo,
+  Snippet,
+  SystemInfo,
+  TerminalThemeId,
+  TmuxResponse,
+} from './types';
+import { TERMINAL_THEMES } from './themes';
+import { clamp } from './utils/format';
+import { Sidebar } from './components/Sidebar';
+import { TelemetryHeader } from './components/TelemetryHeader';
+import { ConsoleToolbar } from './components/ConsoleToolbar';
+import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane';
+import { SnippetsDrawer } from './components/SnippetsDrawer';
+import { NewSessionModal } from './components/NewSessionModal';
+import { ConfirmModal } from './components/ConfirmModal';
+import { PasteModal } from './components/PasteModal';
+
+const STORAGE_THEME_KEY = 'termocean_theme';
+const STORAGE_FONT_KEY = 'termocean_font_size';
+
+function loadSavedTheme(): TerminalThemeId {
+  try {
+    const val = localStorage.getItem(STORAGE_THEME_KEY) as TerminalThemeId | null;
+    if (val && val in TERMINAL_THEMES) return val;
+  } catch {
+    // ignore
+  }
+  return 'do-dark';
+}
+
+function loadSavedFontSize(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_FONT_KEY);
+    if (raw) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed)) return clamp(parsed, 10, 24);
+    }
+  } catch {
+    // ignore
+  }
+  return 13;
+}
+
+export const App: React.FC = () => {
+  // Core server data
+  const [system, setSystem] = useState<SystemInfo | null>(null);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [tmux, setTmux] = useState<TmuxResponse | null>(null);
+  const [tmuxLoading, setTmuxLoading] = useState(false);
+  const [snippets, setSnippets] = useState<Snippet[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+
+  // Layout & pane state
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [splitMode, setSplitMode] = useState(false);
+  const [primarySessionId, setPrimarySessionId] = useState<string | null>(null);
+  const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null);
+  const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Terminal appearance
+  const [themeId, setThemeId] = useState<TerminalThemeId>(loadSavedTheme);
+  const [fontSize, setFontSize] = useState<number>(loadSavedFontSize);
+
+  // Live pane statuses keyed by sessionId
+  const [paneStatuses, setPaneStatuses] = useState<Record<string, PaneStatus>>({});
+
+  // Modals
+  const [newModalOpen, setNewModalOpen] = useState(false);
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState<SessionInfo | null>(null);
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
+
+  // Refs
+  const primaryPaneRef = useRef<TerminalPaneHandle>(null);
+  const secondaryPaneRef = useRef<TerminalPaneHandle>(null);
+  const consoleCardRef = useRef<HTMLDivElement>(null);
+  const bootstrappedRef = useRef(false);
+
+  const activeSessionId =
+    splitMode && focusedPane === 'secondary' && secondarySessionId
+      ? secondarySessionId
+      : primarySessionId;
+
+  const getActivePaneHandle = useCallback((): TerminalPaneHandle | null => {
+    if (splitMode && focusedPane === 'secondary' && secondaryPaneRef.current) {
+      return secondaryPaneRef.current;
+    }
+    return primaryPaneRef.current;
+  }, [splitMode, focusedPane]);
+
+  const activePaneStatus = activeSessionId ? paneStatuses[activeSessionId] ?? null : null;
+
+  // Persist appearance preferences
+  const handleThemeChange = (nextTheme: TerminalThemeId) => {
+    setThemeId(nextTheme);
+    try {
+      localStorage.setItem(STORAGE_THEME_KEY, nextTheme);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleFontSizeChange = (delta: number) => {
+    setFontSize((prev) => {
+      const next = clamp(prev + delta, 10, 24);
+      try {
+        localStorage.setItem(STORAGE_FONT_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  // Data fetchers
+  const fetchSystem = useCallback(async () => {
+    try {
+      const data = await api.getSystem();
+      setSystem(data);
+    } catch {
+      // Transient polling error ignored
+    }
+  }, []);
+
+  const fetchSessions = useCallback(async (): Promise<SessionInfo[]> => {
+    try {
+      const list = await api.getSessions();
+      setSessions(list);
+      return list;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const fetchTmux = useCallback(async () => {
+    setTmuxLoading(true);
+    try {
+      const data = await api.getTmux();
+      setTmux(data);
+    } catch {
+      // ignore
+    } finally {
+      setTmuxLoading(false);
+    }
+  }, []);
+
+  const fetchSnippets = useCallback(async () => {
+    try {
+      const list = await api.getSnippets();
+      setSnippets(list);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Bootstrap once on mount
+  useEffect(() => {
+    if (bootstrappedRef.current) return;
+    bootstrappedRef.current = true;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const [, initialSessions] = await Promise.all([
+          fetchSystem(),
+          fetchSessions(),
+          fetchTmux(),
+          fetchSnippets(),
+        ]);
+
+        if (cancelled) return;
+
+        if (initialSessions.length > 0) {
+          const preferred =
+            initialSessions.find((s) => s.status === 'running') ?? initialSessions[0];
+          setPrimarySessionId(preferred.id);
+        } else {
+          // Auto-create a fresh session so the user lands directly in a live terminal
+          try {
+            const created = await api.createSession({ name: 'Console 1' });
+            if (!cancelled) {
+              setSessions([created]);
+              setPrimarySessionId(created.id);
+            }
+          } catch (err) {
+            if (!cancelled) {
+              setBannerError(
+                err instanceof Error ? err.message : 'Unable to start initial terminal session'
+              );
+            }
+          }
+        }
+      } finally {
+        if (!cancelled) setInitialLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchSystem, fetchSessions, fetchTmux, fetchSnippets]);
+
+  // Poll telemetry every 3 seconds
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void fetchSystem();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [fetchSystem]);
+
+  // Poll sessions every 8 seconds & tmux every 15 seconds
+  useEffect(() => {
+    const sessTimer = window.setInterval(() => {
+      void fetchSessions();
+    }, 8000);
+    const tmuxTimer = window.setInterval(() => {
+      void fetchTmux();
+    }, 15000);
+    return () => {
+      window.clearInterval(sessTimer);
+      window.clearInterval(tmuxTimer);
+    };
+  }, [fetchSessions, fetchTmux]);
+
+  // Sync browser fullscreen events
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Re-fit terminals smoothly after layout changes
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      primaryPaneRef.current?.fit();
+      secondaryPaneRef.current?.fit();
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [sidebarOpen, snippetsOpen, splitMode, isFullscreen]);
+
+  // Session actions
+  const handleCreateSession = useCallback(
+    async (input: CreateSessionInput = {}, targetPane?: 'primary' | 'secondary') => {
+      setBannerError(null);
+      try {
+        const nextNum = sessions.length + 1;
+        const created = await api.createSession({
+          ...input,
+          name: input.name || (input.tmuxSession ? `tmux:${input.tmuxSession}` : `Console ${nextNum}`),
+        });
+        setSessions((prev) => {
+          if (prev.some((s) => s.id === created.id)) return prev;
+          return [...prev, created];
+        });
+        if (targetPane === 'secondary') {
+          setSecondarySessionId(created.id);
+          setSplitMode(true);
+          setFocusedPane('secondary');
+        } else if (splitMode && focusedPane === 'secondary' && !targetPane) {
+          setSecondarySessionId(created.id);
+        } else {
+          setPrimarySessionId(created.id);
+          setFocusedPane('primary');
+        }
+        return created;
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : 'Failed to create session');
+        throw err;
+      }
+    },
+    [sessions.length, splitMode, focusedPane]
+  );
+
+  const handleQuickCreateSession = useCallback(() => {
+    void handleCreateSession({});
+  }, [handleCreateSession]);
+
+  const handleSelectSession = useCallback(
+    (id: string) => {
+      if (!splitMode) {
+        setPrimarySessionId(id);
+        setFocusedPane('primary');
+        setTimeout(() => primaryPaneRef.current?.focus(), 30);
+        return;
+      }
+
+      // In split mode: if already shown in one of the panes, focus it; otherwise load into focused pane
+      if (id === primarySessionId) {
+        setFocusedPane('primary');
+        setTimeout(() => primaryPaneRef.current?.focus(), 30);
+      } else if (id === secondarySessionId) {
+        setFocusedPane('secondary');
+        setTimeout(() => secondaryPaneRef.current?.focus(), 30);
+      } else if (focusedPane === 'secondary') {
+        setSecondarySessionId(id);
+        setTimeout(() => secondaryPaneRef.current?.focus(), 30);
+      } else {
+        setPrimarySessionId(id);
+        setTimeout(() => primaryPaneRef.current?.focus(), 30);
+      }
+    },
+    [splitMode, primarySessionId, secondarySessionId, focusedPane]
+  );
+
+  const handleOpenInSplit = useCallback(
+    async (id: string) => {
+      if (!primarySessionId) {
+        setPrimarySessionId(id);
+        return;
+      }
+      if (id === primarySessionId) {
+        // Need another session for the right pane
+        const other = sessions.find((s) => s.id !== id);
+        if (other) {
+          setSecondarySessionId(other.id);
+          setSplitMode(true);
+          setFocusedPane('secondary');
+        } else {
+          await handleCreateSession({}, 'secondary');
+        }
+      } else {
+        setSecondarySessionId(id);
+        setSplitMode(true);
+        setFocusedPane('secondary');
+      }
+    },
+    [primarySessionId, sessions, handleCreateSession]
+  );
+
+  const handleToggleSplitMode = useCallback(async () => {
+    if (splitMode) {
+      if (focusedPane === 'secondary' && secondarySessionId) {
+        setPrimarySessionId(secondarySessionId);
+      }
+      setSplitMode(false);
+      setFocusedPane('primary');
+      return;
+    }
+
+    // Turn split mode ON
+    const other = sessions.find((s) => s.id !== primarySessionId);
+    if (other) {
+      setSecondarySessionId(other.id);
+      setSplitMode(true);
+      setFocusedPane('secondary');
+    } else {
+      try {
+        await handleCreateSession({}, 'secondary');
+      } catch {
+        // Error banner already shown
+      }
+    }
+  }, [splitMode, focusedPane, secondarySessionId, sessions, primarySessionId, handleCreateSession]);
+
+  const handleRenameSession = useCallback(async (id: string, name: string) => {
+    try {
+      const updated = await api.renameSession(id, name);
+      setSessions((prev) => prev.map((s) => (s.id === id ? updated : s)));
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Failed to rename session');
+    }
+  }, []);
+
+  const executeDeleteSession = useCallback(
+    async (session: SessionInfo) => {
+      try {
+        await api.deleteSession(session.id);
+        setSessions((prev) => {
+          const remaining = prev.filter((s) => s.id !== session.id);
+
+          if (session.id === primarySessionId) {
+            const fallback =
+              remaining.find((s) => s.id !== secondarySessionId) ?? remaining[0] ?? null;
+            setPrimarySessionId(fallback ? fallback.id : null);
+          }
+
+          if (session.id === secondarySessionId) {
+            const fallback = remaining.find((s) => s.id !== primarySessionId) ?? null;
+            if (fallback) {
+              setSecondarySessionId(fallback.id);
+            } else {
+              setSecondarySessionId(null);
+              setSplitMode(false);
+              setFocusedPane('primary');
+            }
+          }
+
+          return remaining;
+        });
+        setPaneStatuses((prev) => {
+          const next = { ...prev };
+          delete next[session.id];
+          return next;
+        });
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : 'Failed to close session');
+      }
+    },
+    [primarySessionId, secondarySessionId]
+  );
+
+  const handleRequestDeleteSession = useCallback(
+    (session: SessionInfo) => {
+      if (session.status === 'running') {
+        setConfirmDeleteSession(session);
+      } else {
+        void executeDeleteSession(session);
+      }
+    },
+    [executeDeleteSession]
+  );
+
+  const handleAttachTmux = useCallback(
+    (tmuxName: string) => {
+      void handleCreateSession({ name: `tmux:${tmuxName}`, tmuxSession: tmuxName });
+    },
+    [handleCreateSession]
+  );
+
+  // Pane callbacks
+  const handlePaneStatusChange = useCallback((sessionId: string, status: PaneStatus) => {
+    setPaneStatuses((prev) => ({ ...prev, [sessionId]: status }));
+  }, []);
+
+  const handleSessionUpdate = useCallback((updated: SessionInfo) => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s))
+    );
+  }, []);
+
+  const handleSessionExit = useCallback((sessionId: string, exitCode: number | null) => {
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === sessionId ? { ...s, status: 'exited', exitCode } : s
+      )
+    );
+  }, []);
+
+  // Snippet actions
+  const handleRunSnippet = useCallback(
+    (snippet: Snippet, runImmediately: boolean) => {
+      const pane = getActivePaneHandle();
+      if (!pane) return;
+      const data = runImmediately ? `${snippet.command}\r` : snippet.command;
+      pane.sendInput(data);
+    },
+    [getActivePaneHandle]
+  );
+
+  const handleCreateSnippet = useCallback(async (input: CreateSnippetInput) => {
+    const created = await api.createSnippet(input);
+    setSnippets((prev) => [...prev, created]);
+  }, []);
+
+  const handleDeleteSnippet = useCallback(async (id: string) => {
+    try {
+      await api.deleteSnippet(id);
+      setSnippets((prev) => prev.filter((s) => s.id !== id));
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Failed to delete snippet');
+    }
+  }, []);
+
+  // Toolbar helpers
+  const handlePasteClipboard = useCallback(async () => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          getActivePaneHandle()?.sendInput(text);
+          return;
+        }
+      }
+    } catch {
+      // Fall back to paste modal
+    }
+    setPasteModalOpen(true);
+  }, [getActivePaneHandle]);
+
+  const handleDownloadTranscript = useCallback(() => {
+    if (!activeSessionId) return;
+    const url = api.getTranscriptUrl(activeSessionId);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `transcript-${activeSessionId}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }, [activeSessionId]);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    const el = consoleCardRef.current;
+    if (!isFullscreen) {
+      setIsFullscreen(true);
+      try {
+        if (el && el.requestFullscreen) {
+          await el.requestFullscreen();
+        }
+      } catch {
+        // CSS fixed fullscreen fallback stays active
+      }
+    } else {
+      setIsFullscreen(false);
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [isFullscreen]);
+
+  const primarySession = sessions.find((s) => s.id === primarySessionId) ?? null;
+  const secondarySession = sessions.find((s) => s.id === secondarySessionId) ?? null;
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-[#f5f7fb] text-[#031b4e]">
+      {/* Left DigitalOcean Navy Sidebar */}
+      <Sidebar
+        open={sidebarOpen}
+        onCloseMobile={() => setSidebarOpen(false)}
+        system={system}
+        sessions={sessions}
+        primarySessionId={primarySessionId}
+        secondarySessionId={secondarySessionId}
+        splitMode={splitMode}
+        tmux={tmux}
+        tmuxLoading={tmuxLoading}
+        snippetsOpen={snippetsOpen}
+        snippetCount={snippets.length}
+        onQuickCreateSession={handleQuickCreateSession}
+        onOpenNewSessionModal={() => setNewModalOpen(true)}
+        onSelectSession={handleSelectSession}
+        onOpenInSplit={(id) => void handleOpenInSplit(id)}
+        onRenameSession={handleRenameSession}
+        onRequestDeleteSession={handleRequestDeleteSession}
+        onRefreshTmux={() => void fetchTmux()}
+        onAttachTmux={handleAttachTmux}
+        onToggleSnippets={() => setSnippetsOpen((v) => !v)}
+      />
+
+      {/* Right Main Workspace */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Top Droplet Resource Telemetry Header */}
+        <TelemetryHeader
+          system={system}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        />
+
+        {/* Optional Error Banner */}
+        {bannerError && (
+          <div className="shrink-0 mx-4 mt-3 px-3.5 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[12px] flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {bannerError}
+            </span>
+            <button
+              type="button"
+              onClick={() => setBannerError(null)}
+              className="p-0.5 rounded hover:bg-red-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Console Card + Optional Snippets Drawer */}
+        <div className="flex-1 flex min-h-0 min-w-0">
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 p-3.5">
+            <div
+              ref={consoleCardRef}
+              className={`flex-1 flex flex-col min-h-0 min-w-0 bg-white border border-[#e5e8ed] overflow-hidden shadow-sm ${
+                isFullscreen ? 'fixed inset-0 z-50 rounded-none border-0' : 'rounded-xl'
+              }`}
+            >
+              {/* Console Tabs & Controls Toolbar */}
+              <ConsoleToolbar
+                sessions={sessions}
+                primarySessionId={primarySessionId}
+                secondarySessionId={secondarySessionId}
+                splitMode={splitMode}
+                focusedPane={focusedPane}
+                activePaneStatus={activePaneStatus}
+                activeSessionId={activeSessionId}
+                fontSize={fontSize}
+                themeId={themeId}
+                snippetsOpen={snippetsOpen}
+                isFullscreen={isFullscreen}
+                onSelectSession={handleSelectSession}
+                onQuickCreateSession={handleQuickCreateSession}
+                onRequestDeleteSession={handleRequestDeleteSession}
+                onToggleSplitMode={() => void handleToggleSplitMode()}
+                onFontSizeChange={handleFontSizeChange}
+                onThemeChange={handleThemeChange}
+                onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
+                onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
+                onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
+                onCopySelection={async () =>
+                  (await getActivePaneHandle()?.copySelection()) ?? false
+                }
+                onPasteClipboard={() => void handlePasteClipboard()}
+                onDownloadTranscript={handleDownloadTranscript}
+                onToggleSnippets={() => setSnippetsOpen((v) => !v)}
+                onToggleFullscreen={() => void handleToggleFullscreen()}
+                onReconnect={() => getActivePaneHandle()?.reconnect()}
+              />
+
+              {/* Terminal Viewport Area */}
+              <div className="flex-1 flex min-h-0 min-w-0 relative">
+                {initialLoading ? (
+                  <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-3">
+                    <div className="w-8 h-8 rounded-full border-2 border-[#0069ff] border-t-transparent animate-spin" />
+                    <p className="text-[13px] font-medium">Initializing Web Console...</p>
+                  </div>
+                ) : !primarySession ? (
+                  <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-4 p-6 text-center">
+                    <div className="w-12 h-12 rounded-xl bg-[#0069ff]/15 border border-[#0069ff]/30 flex items-center justify-center text-[#3b9eff]">
+                      <Terminal className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-white">
+                        No Active Console Session
+                      </h3>
+                      <p className="text-[12px] text-slate-400 mt-1">
+                        Launch a new shell session to interact with this host.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleQuickCreateSession}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[13px] font-semibold shadow-sm transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Launch Console
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex-1 flex min-h-0 min-w-0 divide-x divide-[#1e2c45]">
+                    {/* Primary (Left) Terminal Pane */}
+                    <TerminalPane
+                      key={primarySession.id}
+                      ref={primaryPaneRef}
+                      sessionId={primarySession.id}
+                      sessionName={primarySession.name}
+                      themeId={themeId}
+                      fontSize={fontSize}
+                      isFocused={!splitMode || focusedPane === 'primary'}
+                      showPaneHeader={splitMode}
+                      paneLabel="Left"
+                      onFocusPane={() => setFocusedPane('primary')}
+                      onStatusChange={handlePaneStatusChange}
+                      onSessionUpdate={handleSessionUpdate}
+                      onSessionExit={handleSessionExit}
+                    />
+
+                    {/* Secondary (Right) Terminal Pane when Split Mode is active */}
+                    {splitMode && secondarySession && (
+                      <TerminalPane
+                        key={`split-${secondarySession.id}`}
+                        ref={secondaryPaneRef}
+                        sessionId={secondarySession.id}
+                        sessionName={secondarySession.name}
+                        themeId={themeId}
+                        fontSize={fontSize}
+                        isFocused={focusedPane === 'secondary'}
+                        showPaneHeader={true}
+                        paneLabel="Right"
+                        onFocusPane={() => setFocusedPane('secondary')}
+                        onStatusChange={handlePaneStatusChange}
+                        onSessionUpdate={handleSessionUpdate}
+                        onSessionExit={handleSessionExit}
+                        onClosePane={() => {
+                          setSplitMode(false);
+                          setFocusedPane('primary');
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </main>
+
+          {/* Right Quick Snippets Drawer */}
+          <SnippetsDrawer
+            open={snippetsOpen}
+            snippets={snippets}
+            onClose={() => setSnippetsOpen(false)}
+            onRunSnippet={handleRunSnippet}
+            onCreateSnippet={handleCreateSnippet}
+            onDeleteSnippet={handleDeleteSnippet}
+          />
+        </div>
+      </div>
+
+      {/* Modals */}
+      <NewSessionModal
+        open={newModalOpen}
+        system={system}
+        onClose={() => setNewModalOpen(false)}
+        onCreate={async (input) => {
+          await handleCreateSession(input);
+        }}
+      />
+
+      <ConfirmModal
+        open={confirmDeleteSession !== null}
+        title="Kill Active Console?"
+        message={
+          confirmDeleteSession
+            ? `Session "${confirmDeleteSession.name}" (PID ${confirmDeleteSession.pid}) is currently running. Closing it will terminate its shell process and discard its scrollback buffer.`
+            : ''
+        }
+        confirmLabel="Kill Session"
+        onConfirm={() => {
+          if (confirmDeleteSession) {
+            const target = confirmDeleteSession;
+            setConfirmDeleteSession(null);
+            void executeDeleteSession(target);
+          }
+        }}
+        onCancel={() => setConfirmDeleteSession(null)}
+      />
+
+      <PasteModal
+        open={pasteModalOpen}
+        onClose={() => setPasteModalOpen(false)}
+        onPaste={(text) => getActivePaneHandle()?.sendInput(text)}
+      />
+    </div>
+  );
+};
+
+export default App;

@@ -1,0 +1,725 @@
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  forwardRef,
+  useCallback,
+} from 'react';
+import { Terminal as XTerm } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import { SearchAddon } from '@xterm/addon-search';
+import '@xterm/xterm/css/xterm.css';
+import {
+  Search,
+  ChevronUp,
+  ChevronDown,
+  X,
+  RefreshCw,
+  AlertCircle,
+} from 'lucide-react';
+import { api } from '../api';
+import { TERMINAL_THEMES } from '../themes';
+import type {
+  ConnectionState,
+  PaneStatus,
+  SessionInfo,
+  TerminalThemeId,
+  WsServerMessage,
+} from '../types';
+import { copyTextToClipboard } from '../utils/format';
+
+export interface TerminalPaneHandle {
+  sendInput: (data: string) => void;
+  clearTerminal: () => void;
+  focus: () => void;
+  fit: () => void;
+  openSearch: () => void;
+  closeSearch: () => void;
+  toggleSearch: () => void;
+  copySelection: () => Promise<boolean>;
+  reconnect: () => void;
+}
+
+interface TerminalPaneProps {
+  sessionId: string;
+  sessionName: string;
+  themeId: TerminalThemeId;
+  fontSize: number;
+  isFocused: boolean;
+  showPaneHeader: boolean;
+  paneLabel?: string;
+  onFocusPane: () => void;
+  onStatusChange: (sessionId: string, status: PaneStatus) => void;
+  onSessionUpdate?: (session: SessionInfo) => void;
+  onSessionExit?: (sessionId: string, exitCode: number | null) => void;
+  onClosePane?: () => void;
+}
+
+export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
+  (
+    {
+      sessionId,
+      sessionName,
+      themeId,
+      fontSize,
+      isFocused,
+      showPaneHeader,
+      paneLabel,
+      onFocusPane,
+      onStatusChange,
+      onSessionUpdate,
+      onSessionExit,
+      onClosePane,
+    },
+    ref
+  ) => {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const termRef = useRef<XTerm | null>(null);
+    const fitRef = useRef<FitAddon | null>(null);
+    const searchRef = useRef<SearchAddon | null>(null);
+    const wsRef = useRef<WebSocket | null>(null);
+    const reconnectTimerRef = useRef<number | null>(null);
+    const pingTimerRef = useRef<number | null>(null);
+    const reconnectAttemptRef = useRef(0);
+    const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
+    const unmountedRef = useRef(false);
+    const exitedRef = useRef(false);
+
+    // Latest callbacks in refs so WS/xterm effects don't recreate unnecessarily
+    const onStatusChangeRef = useRef(onStatusChange);
+    const onSessionUpdateRef = useRef(onSessionUpdate);
+    const onSessionExitRef = useRef(onSessionExit);
+    onStatusChangeRef.current = onStatusChange;
+    onSessionUpdateRef.current = onSessionUpdate;
+    onSessionExitRef.current = onSessionExit;
+
+    const statusRef = useRef<PaneStatus>({
+      connectionState: 'connecting',
+      latencyMs: null,
+      exitCode: null,
+      cols: 80,
+      rows: 24,
+      errorMessage: null,
+    });
+
+    const [localState, setLocalState] = useState<ConnectionState>('connecting');
+    const [exitBanner, setExitBanner] = useState<string | null>(null);
+    const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+    // Search UI state
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [caseSensitive, setCaseSensitive] = useState(false);
+    const [useRegex, setUseRegex] = useState(false);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+
+    const theme = TERMINAL_THEMES[themeId];
+
+    const emitStatus = useCallback(
+      (patch: Partial<PaneStatus>) => {
+        const next: PaneStatus = { ...statusRef.current, ...patch };
+        statusRef.current = next;
+        setLocalState(next.connectionState);
+        onStatusChangeRef.current(sessionId, next);
+      },
+      [sessionId]
+    );
+
+    const sendWsJson = useCallback((payload: unknown) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+      }
+    }, []);
+
+    const doFitAndResize = useCallback(
+      (forceSend = false) => {
+        const fit = fitRef.current;
+        const term = termRef.current;
+        const el = containerRef.current;
+        if (!fit || !term || !el) return;
+        if (el.clientWidth < 20 || el.clientHeight < 20) return;
+
+        try {
+          fit.fit();
+          const { cols, rows } = term;
+          if (cols > 0 && rows > 0) {
+            const changed =
+              cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows;
+            if (changed || forceSend) {
+              lastSizeRef.current = { cols, rows };
+              emitStatus({ cols, rows });
+              sendWsJson({ type: 'resize', cols, rows });
+            }
+          }
+        } catch {
+          // Ignore transient fit errors while container is hidden
+        }
+      },
+      [emitStatus, sendWsJson]
+    );
+
+    const connectWs = useCallback(() => {
+      if (unmountedRef.current) return;
+
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (pingTimerRef.current !== null) {
+        window.clearInterval(pingTimerRef.current);
+        pingTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        try {
+          wsRef.current.onopen = null;
+          wsRef.current.onmessage = null;
+          wsRef.current.onerror = null;
+          wsRef.current.onclose = null;
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+
+      setErrorBanner(null);
+      emitStatus({
+        connectionState: reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting',
+        errorMessage: null,
+      });
+
+      const wsUrl = api.getTerminalWsUrl(sessionId);
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (unmountedRef.current || wsRef.current !== ws) return;
+        reconnectAttemptRef.current = 0;
+        emitStatus({ connectionState: 'connected', errorMessage: null });
+        // Send initial resize & ping
+        doFitAndResize(true);
+        ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+          }
+        }, 5000);
+      };
+
+      ws.onmessage = (event) => {
+        if (unmountedRef.current || wsRef.current !== ws) return;
+        let msg: WsServerMessage;
+        try {
+          msg = JSON.parse(String(event.data)) as WsServerMessage;
+        } catch {
+          return;
+        }
+
+        const term = termRef.current;
+        switch (msg.type) {
+          case 'ready': {
+            if (msg.session) {
+              onSessionUpdateRef.current?.(msg.session);
+              if (msg.session.status === 'exited') {
+                exitedRef.current = true;
+                setExitBanner(`Process exited (code ${msg.session.exitCode ?? 0})`);
+                emitStatus({
+                  connectionState: 'exited',
+                  exitCode: msg.session.exitCode ?? 0,
+                });
+              }
+            }
+            // Fit once ready to make sure backend PTY matches exact cols/rows
+            window.requestAnimationFrame(() => doFitAndResize(true));
+            break;
+          }
+          case 'history': {
+            if (term) {
+              term.reset();
+              if (msg.data) {
+                term.write(msg.data);
+              }
+            }
+            break;
+          }
+          case 'output': {
+            if (term && msg.data) {
+              term.write(msg.data);
+            }
+            break;
+          }
+          case 'exit': {
+            exitedRef.current = true;
+            const codeText =
+              msg.signal != null
+                ? `signal ${msg.signal}`
+                : `code ${msg.exitCode ?? 0}`;
+            setExitBanner(`Session exited (${codeText})`);
+            emitStatus({
+              connectionState: 'exited',
+              exitCode: msg.exitCode ?? 0,
+            });
+            onSessionExitRef.current?.(sessionId, msg.exitCode ?? null);
+            break;
+          }
+          case 'pong': {
+            if (typeof msg.ts === 'number') {
+              const rtt = Math.max(0, Date.now() - msg.ts);
+              emitStatus({ latencyMs: rtt });
+            }
+            break;
+          }
+          case 'error': {
+            setErrorBanner(msg.message || 'Terminal WebSocket error');
+            emitStatus({ errorMessage: msg.message || 'Terminal WebSocket error' });
+            break;
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        // onclose handles reconnect backoff
+      };
+
+      ws.onclose = () => {
+        if (unmountedRef.current || wsRef.current !== ws) return;
+        if (pingTimerRef.current !== null) {
+          window.clearInterval(pingTimerRef.current);
+          pingTimerRef.current = null;
+        }
+
+        if (exitedRef.current) {
+          emitStatus({ connectionState: 'exited' });
+          return;
+        }
+
+        const attempt = reconnectAttemptRef.current;
+        reconnectAttemptRef.current = Math.min(attempt + 1, 6);
+        const delayMs = Math.min(5000, 500 * 2 ** attempt);
+        emitStatus({ connectionState: 'reconnecting', latencyMs: null });
+        reconnectTimerRef.current = window.setTimeout(() => {
+          connectWs();
+        }, delayMs);
+      };
+    }, [sessionId, emitStatus, doFitAndResize]);
+
+    // Initialize xterm instance once per sessionId
+    useEffect(() => {
+      unmountedRef.current = false;
+      exitedRef.current = false;
+      reconnectAttemptRef.current = 0;
+      lastSizeRef.current = { cols: 0, rows: 0 };
+      setExitBanner(null);
+      setErrorBanner(null);
+
+      const container = containerRef.current;
+      if (!container) return;
+
+      const initialTheme = TERMINAL_THEMES[themeId].xterm;
+      const term = new XTerm({
+        cursorBlink: true,
+        cursorStyle: 'block',
+        fontFamily:
+          '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        fontSize,
+        lineHeight: 1.25,
+        letterSpacing: 0,
+        scrollback: 5000,
+        allowProposedApi: true,
+        theme: initialTheme,
+      });
+
+      const fitAddon = new FitAddon();
+      const webLinksAddon = new WebLinksAddon();
+      const searchAddon = new SearchAddon();
+
+      term.loadAddon(fitAddon);
+      term.loadAddon(webLinksAddon);
+      term.loadAddon(searchAddon);
+      term.open(container);
+
+      termRef.current = term;
+      fitRef.current = fitAddon;
+      searchRef.current = searchAddon;
+
+      // Custom keyboard shortcuts inside terminal
+      term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
+        if (ev.type !== 'keydown') return true;
+
+        // Ctrl+Shift+F -> toggle in-terminal search
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
+          ev.preventDefault();
+          setSearchOpen(true);
+          setTimeout(() => searchInputRef.current?.focus(), 20);
+          return false;
+        }
+
+        // Ctrl+Shift+C -> copy selection
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'c') {
+          const sel = term.getSelection();
+          if (sel) {
+            ev.preventDefault();
+            void copyTextToClipboard(sel);
+            return false;
+          }
+        }
+
+        // Ctrl+Shift+V -> paste from clipboard
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'v') {
+          if (navigator.clipboard && window.isSecureContext) {
+            ev.preventDefault();
+            navigator.clipboard
+              .readText()
+              .then((text) => {
+                if (text) sendWsJson({ type: 'input', data: text });
+              })
+              .catch(() => {
+                // ignore denied clipboard read
+              });
+            return false;
+          }
+        }
+
+        return true;
+      });
+
+      const dataDisp = term.onData((data) => {
+        sendWsJson({ type: 'input', data });
+      });
+
+      const binaryDisp = term.onBinary((data) => {
+        sendWsJson({ type: 'input', data });
+      });
+
+      // Fit immediately then connect WebSocket
+      window.requestAnimationFrame(() => doFitAndResize(false));
+      connectWs();
+
+      // Debounced ResizeObserver
+      let resizeTimeout: number | null = null;
+      const observer = new ResizeObserver(() => {
+        if (resizeTimeout !== null) window.clearTimeout(resizeTimeout);
+        resizeTimeout = window.setTimeout(() => {
+          doFitAndResize(false);
+        }, 40);
+      });
+      observer.observe(container);
+
+      const onWindowResize = () => {
+        if (resizeTimeout !== null) window.clearTimeout(resizeTimeout);
+        resizeTimeout = window.setTimeout(() => {
+          doFitAndResize(false);
+        }, 50);
+      };
+      window.addEventListener('resize', onWindowResize);
+
+      return () => {
+        unmountedRef.current = true;
+        if (resizeTimeout !== null) window.clearTimeout(resizeTimeout);
+        if (reconnectTimerRef.current !== null) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+        if (pingTimerRef.current !== null) {
+          window.clearInterval(pingTimerRef.current);
+          pingTimerRef.current = null;
+        }
+        window.removeEventListener('resize', onWindowResize);
+        observer.disconnect();
+        dataDisp.dispose();
+        binaryDisp.dispose();
+        if (wsRef.current) {
+          try {
+            wsRef.current.onopen = null;
+            wsRef.current.onmessage = null;
+            wsRef.current.onerror = null;
+            wsRef.current.onclose = null;
+            wsRef.current.close();
+          } catch {
+            // ignore
+          }
+          wsRef.current = null;
+        }
+        term.dispose();
+        termRef.current = null;
+        fitRef.current = null;
+        searchRef.current = null;
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sessionId]);
+
+    // Update terminal theme dynamically without recreating PTY/WS
+    useEffect(() => {
+      if (termRef.current) {
+        termRef.current.options.theme = TERMINAL_THEMES[themeId].xterm;
+      }
+    }, [themeId]);
+
+    // Update font size dynamically and refit
+    useEffect(() => {
+      if (termRef.current) {
+        termRef.current.options.fontSize = fontSize;
+        window.requestAnimationFrame(() => doFitAndResize(false));
+      }
+    }, [fontSize, doFitAndResize]);
+
+    // Focus search input when opened
+    useEffect(() => {
+      if (searchOpen) {
+        setTimeout(() => searchInputRef.current?.focus(), 20);
+      }
+    }, [searchOpen]);
+
+    // Perform live search when query/options change
+    useEffect(() => {
+      const searchAddon = searchRef.current;
+      if (!searchAddon) return;
+      if (!searchOpen || !searchQuery) {
+        searchAddon.clearDecorations();
+        return;
+      }
+      searchAddon.findNext(searchQuery, {
+        caseSensitive,
+        regex: useRegex,
+        incremental: true,
+      });
+    }, [searchOpen, searchQuery, caseSensitive, useRegex]);
+
+    const handleFindNext = () => {
+      if (!searchQuery) return;
+      searchRef.current?.findNext(searchQuery, { caseSensitive, regex: useRegex });
+    };
+
+    const handleFindPrev = () => {
+      if (!searchQuery) return;
+      searchRef.current?.findPrevious(searchQuery, { caseSensitive, regex: useRegex });
+    };
+
+    const handleCloseSearch = () => {
+      setSearchOpen(false);
+      searchRef.current?.clearDecorations();
+      termRef.current?.focus();
+    };
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        sendInput: (data: string) => {
+          sendWsJson({ type: 'input', data });
+          termRef.current?.focus();
+        },
+        clearTerminal: () => {
+          termRef.current?.clear();
+          sendWsJson({ type: 'clear' });
+          termRef.current?.focus();
+        },
+        focus: () => {
+          termRef.current?.focus();
+        },
+        fit: () => {
+          doFitAndResize(false);
+        },
+        openSearch: () => {
+          setSearchOpen(true);
+        },
+        closeSearch: () => {
+          handleCloseSearch();
+        },
+        toggleSearch: () => {
+          setSearchOpen((prev) => {
+            if (prev) {
+              searchRef.current?.clearDecorations();
+              termRef.current?.focus();
+              return false;
+            }
+            return true;
+          });
+        },
+        copySelection: async () => {
+          const sel = termRef.current?.getSelection() ?? '';
+          if (!sel) return false;
+          return copyTextToClipboard(sel);
+        },
+        reconnect: () => {
+          exitedRef.current = false;
+          reconnectAttemptRef.current = 0;
+          connectWs();
+        },
+      }),
+      [sendWsJson, doFitAndResize, connectWs]
+    );
+
+    return (
+      <div
+        onMouseDown={onFocusPane}
+        className={`relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden transition-shadow ${
+          showPaneHeader && isFocused
+            ? 'ring-2 ring-inset ring-[#0069ff]'
+            : ''
+        }`}
+        style={{ backgroundColor: theme.viewportBg }}
+      >
+        {/* Split-view mini pane header */}
+        {showPaneHeader && (
+          <div
+            className="shrink-0 flex items-center justify-between px-3 py-1.5 text-[11px] font-medium border-b"
+            style={{
+              backgroundColor: theme.paneHeaderBg,
+              borderColor: theme.paneHeaderBorder,
+              color: theme.paneHeaderText,
+            }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  localState === 'connected'
+                    ? 'bg-[#15cd72]'
+                    : localState === 'reconnecting' || localState === 'connecting'
+                      ? 'bg-amber-400 animate-pulse'
+                      : 'bg-slate-400'
+                }`}
+              />
+              {paneLabel && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide ${
+                    isFocused
+                      ? 'bg-[#0069ff] text-white'
+                      : 'bg-black/20 opacity-75'
+                  }`}
+                >
+                  {paneLabel}
+                </span>
+              )}
+              <span className="truncate font-mono">{sessionName}</span>
+            </div>
+            {onClosePane && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClosePane();
+                }}
+                title="Close split pane"
+                className="p-0.5 rounded hover:bg-white/10 opacity-75 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* In-terminal Search Overlay */}
+        {searchOpen && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute top-2 right-3 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white text-[#031b4e] shadow-lg border border-[#e5e8ed]"
+          >
+            <Search className="w-3.5 h-3.5 text-[#5b6987] shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (e.shiftKey) handleFindPrev();
+                  else handleFindNext();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  handleCloseSearch();
+                }
+              }}
+              placeholder="Search terminal..."
+              className="w-44 text-[12px] bg-transparent text-[#031b4e] placeholder:text-[#5b6987]/70 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setCaseSensitive((v) => !v)}
+              title="Match case"
+              className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border ${
+                caseSensitive
+                  ? 'bg-[#0069ff] text-white border-[#0069ff]'
+                  : 'bg-[#f5f7fb] text-[#5b6987] border-[#e5e8ed] hover:text-[#031b4e]'
+              }`}
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              onClick={() => setUseRegex((v) => !v)}
+              title="Use regular expression"
+              className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border ${
+                useRegex
+                  ? 'bg-[#0069ff] text-white border-[#0069ff]'
+                  : 'bg-[#f5f7fb] text-[#5b6987] border-[#e5e8ed] hover:text-[#031b4e]'
+              }`}
+            >
+              .*
+            </button>
+            <div className="h-4 w-px bg-[#e5e8ed] mx-0.5" />
+            <button
+              type="button"
+              onClick={handleFindPrev}
+              title="Previous match (Shift+Enter)"
+              className="p-1 rounded hover:bg-[#f5f7fb] text-[#5b6987] hover:text-[#031b4e]"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleFindNext}
+              title="Next match (Enter)"
+              className="p-1 rounded hover:bg-[#f5f7fb] text-[#5b6987] hover:text-[#031b4e]"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleCloseSearch}
+              title="Close search (Esc)"
+              className="p-1 rounded hover:bg-[#f5f7fb] text-[#5b6987] hover:text-[#031b4e]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Exited / Error inline banners */}
+        {(exitBanner || errorBanner) && (
+          <div className="shrink-0 px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/30 text-amber-200 text-[12px] flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              {errorBanner || exitBanner}
+            </span>
+            {errorBanner && (
+              <button
+                type="button"
+                onClick={connectWs}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white text-[11px]"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* xterm.js Canvas Mount */}
+        <div className="flex-1 min-h-0 min-w-0 p-2.5 overflow-hidden">
+          <div
+            ref={containerRef}
+            data-testid={`xterm-container-${sessionId}`}
+            className="w-full h-full"
+          />
+        </div>
+      </div>
+    );
+  }
+);
+
+TerminalPane.displayName = 'TerminalPane';
