@@ -8,7 +8,6 @@ import type {
   SessionInfo,
   SystemInfo,
   TerminalThemeId,
-  TmuxResponse,
 } from './types';
 import { TERMINAL_THEMES } from './themes';
 import { clamp } from './utils/format';
@@ -68,8 +67,6 @@ export const App: React.FC = () => {
   // Core server data
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [tmux, setTmux] = useState<TmuxResponse | null>(null);
-  const [tmuxLoading, setTmuxLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -238,18 +235,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const fetchTmux = useCallback(async () => {
-    setTmuxLoading(true);
-    try {
-      const data = await api.getTmux();
-      setTmux(data);
-    } catch {
-      // ignore
-    } finally {
-      setTmuxLoading(false);
-    }
-  }, []);
-
   // Step 2: Bootstrap host & sessions once authorized
   useEffect(() => {
     if (!isAuthorized) return;
@@ -263,7 +248,6 @@ export const App: React.FC = () => {
         const [, initialSessions] = await Promise.all([
           fetchSystem(),
           fetchSessions(),
-          fetchTmux(),
         ]);
 
         if (cancelled || !isAuthorizedRef.current) return;
@@ -296,7 +280,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isAuthorized, fetchSystem, fetchSessions, fetchTmux]);
+  }, [isAuthorized, fetchSystem, fetchSessions]);
 
   // Poll telemetry every 3 seconds when authorized
   useEffect(() => {
@@ -307,20 +291,16 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [isAuthorized, fetchSystem]);
 
-  // Poll sessions every 8 seconds & tmux every 15 seconds when authorized
+  // Poll sessions every 8 seconds when authorized
   useEffect(() => {
     if (!isAuthorized) return;
     const sessTimer = window.setInterval(() => {
       void fetchSessions();
     }, 8000);
-    const tmuxTimer = window.setInterval(() => {
-      void fetchTmux();
-    }, 15000);
     return () => {
       window.clearInterval(sessTimer);
-      window.clearInterval(tmuxTimer);
     };
-  }, [isAuthorized, fetchSessions, fetchTmux]);
+  }, [isAuthorized, fetchSessions]);
 
   // Sync browser fullscreen events
   useEffect(() => {
@@ -400,7 +380,7 @@ export const App: React.FC = () => {
         const nextNum = sessions.length + 1;
         const created = await api.createSession({
           ...input,
-          name: input.name || (input.tmuxSession ? `tmux:${input.tmuxSession}` : `Console ${nextNum}`),
+          name: input.name || `Console ${nextNum}`,
         });
         setSessions((prev) => {
           if (prev.some((s) => s.id === created.id)) return prev;
@@ -564,13 +544,6 @@ export const App: React.FC = () => {
     [executeDeleteSession]
   );
 
-  const handleAttachTmux = useCallback(
-    (tmuxName: string) => {
-      void handleCreateSession({ name: `tmux:${tmuxName}`, tmuxSession: tmuxName });
-    },
-    [handleCreateSession]
-  );
-
   // Pane callbacks
   const handlePaneStatusChange = useCallback((sessionId: string, status: PaneStatus) => {
     setPaneStatuses((prev) => ({ ...prev, [sessionId]: status }));
@@ -704,8 +677,6 @@ export const App: React.FC = () => {
         primarySessionId={primarySessionId}
         secondarySessionId={secondarySessionId}
         splitMode={splitMode}
-        tmux={tmux}
-        tmuxLoading={tmuxLoading}
         activeSessionId={activeSessionId}
         fontSize={fontSize}
         themeId={themeId}
@@ -715,8 +686,6 @@ export const App: React.FC = () => {
         onOpenInSplit={(id) => void handleOpenInSplit(id)}
         onRenameSession={handleRenameSession}
         onRequestDeleteSession={handleRequestDeleteSession}
-        onRefreshTmux={() => void fetchTmux()}
-        onAttachTmux={handleAttachTmux}
         onFontSizeChange={handleFontSizeChange}
         onThemeChange={handleThemeChange}
         onDownloadTranscript={handleDownloadTranscript}

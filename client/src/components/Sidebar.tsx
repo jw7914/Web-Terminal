@@ -6,8 +6,6 @@ import {
   Columns2,
   Pencil,
   Trash2,
-  RefreshCw,
-  Layers,
   ChevronDown,
   Server,
   Clock,
@@ -22,7 +20,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import { TERMINAL_THEME_LIST } from '../themes';
-import type { SessionInfo, SystemInfo, TerminalThemeId, TmuxResponse } from '../types';
+import type { SessionInfo, SystemInfo, TerminalThemeId } from '../types';
 import { basename, formatBytes, formatUptime } from '../utils/format';
 
 interface SidebarProps {
@@ -33,8 +31,6 @@ interface SidebarProps {
   primarySessionId: string | null;
   secondarySessionId: string | null;
   splitMode: boolean;
-  tmux: TmuxResponse | null;
-  tmuxLoading: boolean;
   activeSessionId: string | null;
   fontSize: number;
   themeId: TerminalThemeId;
@@ -44,8 +40,6 @@ interface SidebarProps {
   onOpenInSplit: (id: string) => void;
   onRenameSession: (id: string, name: string) => Promise<void>;
   onRequestDeleteSession: (session: SessionInfo) => void;
-  onRefreshTmux: () => void;
-  onAttachTmux: (tmuxName: string) => void;
   onFontSizeChange: (delta: number) => void;
   onThemeChange: (themeId: TerminalThemeId) => void;
   onDownloadTranscript: () => void;
@@ -68,8 +62,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   primarySessionId,
   secondarySessionId,
   splitMode,
-  tmux,
-  tmuxLoading,
   activeSessionId,
   fontSize,
   themeId,
@@ -79,8 +71,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenInSplit,
   onRenameSession,
   onRequestDeleteSession,
-  onRefreshTmux,
-  onAttachTmux,
   onFontSizeChange,
   onThemeChange,
   onDownloadTranscript,
@@ -484,11 +474,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 PID {session.pid}
                               </span>
                             )}
-                            {session.tmuxSession && (
-                              <span className="text-[9.5px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
-                                tmux:{session.tmuxSession}
-                              </span>
-                            )}
                             {isPrimary && splitMode && (
                               <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-white/20 text-white">
                                 Left
@@ -504,62 +489,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </li>
                     );
                   })}
-                </ul>
-              )}
-            </section>
-
-            {/* tmux Sessions */}
-            <section className="pt-2.5 border-t border-white/10">
-              <div className="flex items-center justify-between px-1 mb-1.5">
-                <div className="flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-slate-300/80" />
-                  <h2 className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-300/75">
-                    tmux Sessions
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={onRefreshTmux}
-                  title="Refresh tmux sessions"
-                  className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-                >
-                  <RefreshCw className={`w-3 h-3 ${tmuxLoading ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
-
-              {!tmux || !tmux.available ? (
-                <p className="px-1.5 py-1 text-[11px] text-slate-400">
-                  {tmux ? 'tmux not available on host.' : 'Scanning tmux...'}
-                </p>
-              ) : tmux.sessions.length === 0 ? (
-                <p className="px-1.5 py-1 text-[11px] text-slate-400">
-                  No running tmux sessions found.
-                </p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {tmux.sessions.map((ts) => (
-                    <li
-                      key={ts.name}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-white/[0.05] border border-white/10"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[12px] font-mono font-medium text-white truncate">
-                          {ts.name}
-                        </div>
-                        <div className="text-[10px] text-slate-300/80">
-                          {ts.windows} {ts.windows === 1 ? 'window' : 'windows'}
-                          {ts.attached ? ' • attached' : ''}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onAttachTmux(ts.name)}
-                        className="shrink-0 px-2 py-1 rounded text-[11px] font-semibold bg-[#0069ff]/80 hover:bg-[#0080ff] text-white transition-colors"
-                      >
-                        Attach
-                      </button>
-                    </li>
-                  ))}
                 </ul>
               )}
             </section>

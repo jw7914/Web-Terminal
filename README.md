@@ -8,7 +8,6 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 - **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
 - **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, quick Keys helper menu, and fullscreen mode.
 - **Multi-Session Tabs & Split Pane** — Run multiple independent terminal sessions in tabs and view two sessions side by side in split-pane mode.
-- **`tmux` Session Attach** — Discover existing `tmux` sessions on the machine and attach to them in one click.
 - **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads and reconnects.
 - **Terminal Themes & Font Sizing** — Customize color themes and adjust font size directly in the UI.
 - **In-Terminal Search** — Search live scrollback output inside any terminal pane.

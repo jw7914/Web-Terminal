@@ -11,7 +11,6 @@ import type {
   PasskeyInfo,
   SessionInfo,
   SystemInfo,
-  TmuxResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -207,8 +206,6 @@ export const api = {
     const base = `/api/sessions/${encodeURIComponent(id)}/transcript`;
     return token ? `${base}?token=${encodeURIComponent(token)}` : base;
   },
-
-  getTmux: (): Promise<TmuxResponse> => request<TmuxResponse>('/api/tmux'),
 
   getTerminalWsUrl: (sessionId: string): string => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

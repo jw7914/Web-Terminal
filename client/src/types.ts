@@ -33,19 +33,6 @@ export interface SessionInfo {
   status: 'running' | 'exited';
   exitCode: number | null;
   attachedClients: number;
-  tmuxSession: string | null;
-}
-
-export interface TmuxSession {
-  name: string;
-  windows: number;
-  attached: boolean;
-  created: string;
-}
-
-export interface TmuxResponse {
-  available: boolean;
-  sessions: TmuxSession[];
 }
 
 export type WsServerMessage =
@@ -81,7 +68,6 @@ export interface CreateSessionInput {
   shell?: string;
   cols?: number;
   rows?: number;
-  tmuxSession?: string;
 }
 
 export interface AuthStatus {

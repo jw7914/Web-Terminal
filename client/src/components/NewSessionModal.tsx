@@ -18,7 +18,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [name, setName] = useState('');
   const [cwd, setCwd] = useState('');
   const [shell, setShell] = useState('');
-  const [tmuxSession, setTmuxSession] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,7 +26,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
       setName('');
       setCwd(system?.cwd || '');
       setShell(system?.shell || '/bin/bash');
-      setTmuxSession('');
       setError(null);
     }
   }, [open, system]);
@@ -43,7 +41,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
         name: name.trim() || undefined,
         cwd: cwd.trim() || undefined,
         shell: shell.trim() || undefined,
-        tmuxSession: tmuxSession.trim() || undefined,
       });
       onClose();
     } catch (err) {
@@ -70,7 +67,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             <div>
               <h2 className="text-[15px] font-semibold text-[#031b4e]">New Console Session</h2>
               <p className="text-[12px] text-[#5b6987]">
-                Launch a custom shell or attach to tmux
+                Launch a custom shell session
               </p>
             </div>
           </div>
@@ -140,19 +137,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 </button>
               ))}
             </div>
-          </div>
-
-          <div>
-            <label className="block text-[12px] font-semibold text-[#031b4e] mb-1">
-              tmux Session <span className="font-normal text-[#5b6987]">(optional, attach or create)</span>
-            </label>
-            <input
-              type="text"
-              value={tmuxSession}
-              onChange={(e) => setTmuxSession(e.target.value)}
-              placeholder="e.g. main (letters, digits, . _ -)"
-              className="w-full px-3 py-2 rounded-md border border-[#e5e8ed] font-mono text-[12px] text-[#031b4e] focus:outline-none focus:border-[#0069ff]"
-            />
           </div>
 
           <div className="pt-2 flex items-center justify-end gap-2 border-t border-[#e5e8ed]">
