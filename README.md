@@ -5,16 +5,60 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 ## Features
 
 - **Real Interactive Shells (`node-pty`)** — Full Linux PTY sessions over WebSockets with automatic terminal resize, 30-second keepalive heartbeats, and clean reconnect handling.
-- **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
-- **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, quick Keys helper menu, and fullscreen mode.
-- **Multi-Session Tabs & Split Pane** — Run multiple independent terminal sessions in tabs and view two sessions side by side in split-pane mode.
+- **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar (`Alt+B` or `Ctrl+Shift+B`) showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
+- **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
+- **Drag-and-Drop Terminal Split Views** — Drag any session tab, sidebar item, or split pane header over the terminal workspace to split **Left**, **Right**, **Top**, or **Bottom**, **Swap Panes**, toggle horizontal/vertical orientation, and resize panes (`20%–80%`, double-click divider to reset `50/50`).
+- **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, and a syntax-highlighted code viewer; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with keyboard shortcuts.
+- **Resizable Terminal + Files/Diffs Split Pane** — Keep a live interactive shell on the left and the Files or Diffs explorer on the right with a draggable divider (`25%–75%`) and instant one-click expand/close.
 - **MongoDB Session Persistence** — Persists terminal sessions (names, working directories, scrollback history, tab order, and exited status) to MongoDB so sessions automatically restore across server restarts, with graceful in-memory fallback when MongoDB is unavailable.
 - **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads, reconnects, and server restarts.
 - **Terminal Themes & Font Sizing** — Customize color themes and adjust font size directly in the UI.
-- **In-Terminal Search** — Search live scrollback output inside any terminal pane.
+- **In-Terminal Search** — Search live scrollback output inside any terminal pane (`Ctrl+Shift+F`).
 - **Transcript `.txt` Export** — Download ANSI-stripped plain-text transcripts of any session.
 - **Passkey Authentication (WebAuthn / FIDO2)** — Mandatory passkey sign-in enabled by default with signed `HttpOnly` session cookies (`wt_session`), multi-device passkey management, single-use invite codes, and CLI lockout recovery.
 - **Optional Automation Token Auth** — Also supports a shared bearer or query token (`TERMINAL_GUI_TOKEN`) for scripts and automated tooling.
+
+## Screenshots & Usage Guide
+
+### 1. Terminal Console & Live Telemetry
+
+The main **Terminal** workspace pairs live `xterm.js` shells with a collapsible DigitalOcean-inspired host telemetry sidebar (toggle anytime with `Alt+B` or `Ctrl+Shift+B` without colliding with `tmux`'s `Ctrl+B`). Drag session tabs in the top bar or sidebar to reorder them, switch themes or font sizes from the sidebar footer, search scrollback with `Ctrl+Shift+F`, and export clean `.txt` transcripts.
+
+![Terminal Console with telemetry sidebar and session tabs](./docs/screenshots/terminal-console.png)
+
+### 2. Files Explorer & Syntax-Highlighted Viewer
+
+Click **Files** in the top-right workspace switcher to inspect directories and source files on the host. Use the editable path bar, clickable breadcrumbs, or **Sync CWD** to jump straight to your active shell's working directory. Filter filenames live, toggle hidden dotfiles, view syntax-highlighted source with line numbers and word-wrap, copy file paths/contents, or click **Open Diffs** when a `git`/`jj` repository is detected.
+
+![Files Explorer browsing repository directories and syntax-highlighted code](./docs/screenshots/files-explorer.png)
+
+### 3. Diffs Traversal (`git` & `jj`)
+
+Switch to **Diffs** to review uncommitted working-tree edits or browse recent commits from the revision dropdown (`git` and Jujutsu `jj` repositories are auto-detected). Toggle between **Unified** and **Split** diff layouts, filter changed files, copy raw patches, or jump straight to **View Full File**. Navigate diffs quickly from the keyboard:
+
+- `]` or `j` — Next diff hunk
+- `[` or `k` — Previous diff hunk
+- `n` / `p` — Next / previous changed file
+
+![Diffs Explorer traversing commit hunks with unified diff view](./docs/screenshots/diffs-traversal.png)
+
+### 4. Terminal + Files/Diffs Split Pane
+
+Click **Split** in the top-right workspace switcher (or inside the explorer header) to keep a live terminal on the left while browsing files or inspecting diffs on the right. Drag the center divider to resize the split (`25%–75%`, persisted across reloads), double-click the divider to reset to `50/50`, or use the expand/close controls to return to a full-width view.
+
+![Side-by-side Split Pane with live Terminal and Diffs Explorer](./docs/screenshots/split-terminal-explorer.png)
+
+### 5. Drag-and-Drop Terminal Split Views
+
+Drag any terminal tab from the top bar, session row from the sidebar, or grip handle on an active split pane header over the terminal workspace to display VS Code-style drop zones:
+
+- **Left / Right edges** — Open a horizontal side-by-side terminal split (**Split Left** / **Split Right**)
+- **Top / Bottom edges** — Open a vertical stacked terminal split (**Split Top** / **Split Bottom**)
+- **Center** — Focus the dragged session in the target pane (**Open Here**) or **Swap Panes** when dragging between active split panes
+
+Once split, drag the center divider (or focus it and use arrow keys, `Home`, or `0`) to resize between `20%–80%`, double-click to reset `50/50`, or click the orientation icon in the pane header to switch between horizontal and vertical splits.
+
+![Drag-and-drop split terminal views with live drop zone preview](./docs/screenshots/drag-drop-terminal-split.png)
 
 ## Quick Start — Docker Compose
 
@@ -237,4 +281,8 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 - `DELETE /api/sessions/:id` — Terminate PTY and remove session (protected)
 - `GET /api/sessions/:id/transcript` — Download ANSI-stripped session scrollback `.txt` (protected)
 - `GET /api/tmux` — Discover existing `tmux` sessions (protected)
+- `GET /api/files/list` — List directory contents, parent path, and VCS repo metadata (`?path=...&showHidden=true`) (protected)
+- `GET /api/files/read` — Read text file contents with language hint, binary detection, and size limit (`?path=...&maxBytes=...`) (protected)
+- `GET /api/diffs/summary` — Detect `git`/`jj` repository, list recent commits, and summarize changed files for working tree or a revision (`?path=...&ref=...&limit=...`) (protected)
+- `GET /api/diffs/file` — Fetch parsed diff hunks and raw unified diff for a repo-relative file (`?path=...&file=...&ref=...&context=3`) (protected)
 - `WS /ws/terminal/:id` — Interactive JSON WebSocket PTY bridge (protected; rejects unauthenticated upgrades with `401`)
