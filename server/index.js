@@ -13,6 +13,7 @@ import {
   tailFile,
   writeFileAtomic,
 } from './fileActions.js';
+import { lintFileContent } from './fileLinter.js';
 import {
   getDiffSummary,
   getFileDiff,
@@ -20,7 +21,6 @@ import {
   readFileContent,
 } from './filesService.js';
 import { PtyManager } from './ptyManager.js';
-import { searchWorkspace } from './searchService.js';
 import {
   DEFAULT_MONGODB_DB,
   DEFAULT_MONGODB_URI,
@@ -389,18 +389,31 @@ export function createTerminalServer(options = {}) {
     }
   });
 
-  // File actions (atomic write, pre-save diff, raw image/SVG preview, live log tail)
+  // File actions (lint, atomic write, pre-save diff, raw image/SVG preview, live log tail)
+  app.post('/api/files/lint', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      if (!requestedPath.trim()) {
+        return res.status(400).json({ error: 'File path is required' });
+      }
+      const result = await lintFileContent(requestedPath, body.content);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.put('/api/files/write', async (req, res, next) => {
     try {
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const hasExpectedMtime =
         body.expectedMtimeMs !== undefined && body.expectedMtimeMs !== null;
-      const result = await writeFileAtomic(
-        requestedPath,
-        body.content,
-        hasExpectedMtime ? { expectedMtimeMs: body.expectedMtimeMs } : {}
-      );
+      const result = await writeFileAtomic(requestedPath, body.content, {
+        ...(hasExpectedMtime ? { expectedMtimeMs: body.expectedMtimeMs } : {}),
+        skipLint: Boolean(body.skipLint),
+      });
       res.json(result);
     } catch (err) {
       next(err);
@@ -448,32 +461,6 @@ export function createTerminalServer(options = {}) {
       const result = await tailFile(requestedPath, {
         offset,
         ...(lines !== undefined ? { lines } : {}),
-      });
-      res.json(result);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Global workspace search (ripgrep with Node fallback)
-  app.get('/api/search', async (req, res, next) => {
-    try {
-      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
-      const query = typeof req.query.q === 'string' ? req.query.q : '';
-      const isRegex = req.query.regex === 'true' || req.query.regex === '1';
-      const caseSensitive =
-        req.query.caseSensitive === 'true' || req.query.caseSensitive === '1';
-      const glob = typeof req.query.glob === 'string' ? req.query.glob : '';
-      const maxResults =
-        req.query.maxResults !== undefined && req.query.maxResults !== ''
-          ? Number(req.query.maxResults)
-          : undefined;
-      const result = await searchWorkspace(requestedPath, {
-        query,
-        isRegex,
-        caseSensitive,
-        glob,
-        ...(maxResults !== undefined ? { maxResults } : {}),
       });
       res.json(result);
     } catch (err) {
@@ -631,6 +618,9 @@ export function createTerminalServer(options = {}) {
     }
     if (err?.isBinary !== undefined) {
       payload.isBinary = err.isBinary;
+    }
+    if (err?.lint !== undefined) {
+      payload.lint = err.lint;
     }
     res.status(status).json(payload);
   });

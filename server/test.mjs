@@ -423,16 +423,16 @@ async function runTests() {
         const unauthRes = await fetch(`http://127.0.0.1:${authPort}/api/sessions`);
         assert.equal(unauthRes.status, 401);
 
-        // Files, Diffs, Search, VCS & Services endpoints must also reject unauthenticated requests with 401
+        // Files, Diffs, VCS & Services endpoints must also reject unauthenticated requests with 401
         for (const ep of [
           { method: 'GET', path: '/api/services' },
           { method: 'GET', path: '/api/files/list' },
           { method: 'GET', path: '/api/files/read?path=/etc/hostname' },
+          { method: 'POST', path: '/api/files/lint' },
           { method: 'PUT', path: '/api/files/write' },
           { method: 'POST', path: '/api/files/preview-diff' },
           { method: 'GET', path: '/api/files/raw?path=/tmp/a.png' },
           { method: 'GET', path: '/api/files/tail?path=/etc/hostname' },
-          { method: 'GET', path: '/api/search?q=test' },
           { method: 'GET', path: '/api/diffs/summary' },
           { method: 'GET', path: '/api/diffs/file?file=README.md' },
           { method: 'GET', path: '/api/vcs/branches' },
@@ -531,7 +531,6 @@ async function runTests() {
           '/api/files/read?path=/etc/hostname',
           '/api/files/raw?path=/tmp/a.png',
           '/api/files/tail?path=/etc/hostname',
-          '/api/search?q=test',
           '/api/diffs/summary',
           '/api/diffs/file?file=README.md',
           '/api/vcs/branches',
@@ -543,6 +542,7 @@ async function runTests() {
         }
 
         for (const mut of [
+          { method: 'POST', path: '/api/files/lint' },
           { method: 'PUT', path: '/api/files/write' },
           { method: 'POST', path: '/api/vcs/commit' },
         ]) {
@@ -1734,9 +1734,9 @@ async function runTests() {
     });
 
     // =========================================================================
-    // File Actions, Workspace Search & Interactive VCS Actions Suite
+    // File Actions & Interactive VCS Actions Suite
     // =========================================================================
-    console.log('\nRunning File Actions, Workspace Search & Interactive VCS tests');
+    console.log('\nRunning File Actions & Interactive VCS tests');
 
     await test('PUT /api/files/write enforces atomic save + expectedMtimeMs 409 conflict and POST /api/files/preview-diff returns hunks', async () => {
       const edDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-edit-test-'));
@@ -1786,7 +1786,7 @@ async function runTests() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             path: target,
-            content: 'overwrite attempt\n',
+            content: 'export const overwrite = true;\n',
             expectedMtimeMs: saved.mtimeMs - 5000,
           }),
         });
@@ -1805,6 +1805,110 @@ async function runTests() {
         assert.equal(fs.readFileSync(target, 'utf8'), 'forced\n');
       } finally {
         fs.rmSync(edDir, { recursive: true, force: true });
+      }
+    });
+
+    await test('POST /api/files/lint and PUT /api/files/write enforce format allowlist and syntax linting across languages', async () => {
+      const lintDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-lint-test-'));
+      const putWrite = async (payload) => {
+        const res = await fetch(`${baseUrl}/api/files/write`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        return { status: res.status, body: await res.json() };
+      };
+      const postLint = async (payload) => {
+        const res = await fetch(`${baseUrl}/api/files/lint`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        return { status: res.status, body: await res.json() };
+      };
+
+      try {
+        // 1. Valid files across JSON, JS, TS/TSX, Bash, CSS, SVG, TOML, YAML pass lint & save
+        const validCases = [
+          { name: 'ok.json', content: '{"hello": "world", "n": 42}\n', validator: 'json' },
+          { name: 'ok.js', content: 'import fs from "node:fs";\nexport const x = Boolean(fs);\n', validator: 'node-check' },
+          { name: 'ok.tsx', content: 'export const Comp = ({ name }: { name: string }) => <div>{name}</div>;\n', validator: 'typescript' },
+          { name: 'ok.sh', content: '#!/usr/bin/env bash\nif [ -n "ok" ]; then\n  echo "hi"\nfi\n', validator: 'bash' },
+          { name: 'ok.css', content: '/* comment */\n.btn { color: #fff; background: "none"; }\n', validator: 'css' },
+          { name: 'ok.svg', content: '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>\n', validator: 'svg-xml' },
+          { name: 'ok.toml', content: '[server]\nport = 3080\n', validator: 'toml' },
+          { name: 'ok.yaml', content: 'services:\n  web:\n    port: 3080\n', validator: 'yaml' },
+        ];
+
+        for (const vc of validCases) {
+          const p = path.join(lintDir, vc.name);
+          const lr = await postLint({ path: p, content: vc.content });
+          assert.equal(lr.status, 200, `Expected 200 lint on ${vc.name}`);
+          assert.equal(lr.body.ok, true, `Expected ok=true on ${vc.name}: ${JSON.stringify(lr.body)}`);
+          assert.equal(lr.body.allowedFormat, true);
+
+          const wr = await putWrite({ path: p, content: vc.content });
+          assert.equal(wr.status, 200, `Expected 200 write on ${vc.name}`);
+          assert.equal(wr.body.lint?.ok, true);
+          assert.equal(fs.readFileSync(p, 'utf8'), vc.content);
+        }
+
+        // 2. Invalid syntax across JSON, JS, TS/TSX, Bash, CSS, SVG, TOML -> 422 and file on disk UNMODIFIED
+        const invalidCases = [
+          { name: 'bad.json', orig: '{"ok": true}\n', bad: '{\n  "ok": true,\n}\n' },
+          { name: 'bad.js', orig: 'export const a = 1;\n', bad: 'const a = 1;\nfunction broken( {\n' },
+          { name: 'bad.tsx', orig: 'export const x = 1;\n', bad: 'export function Bad() {\n  return <div>\n}\n' },
+          { name: 'bad.sh', orig: 'echo ok\n', bad: 'if [ -n "x" ]; then\n  echo "missing fi"\n' },
+          { name: 'bad.css', orig: '.a { color: red; }\n', bad: '.a {\n  color: red;\n' },
+          { name: 'bad.svg', orig: '<svg></svg>\n', bad: '<svg>\n  <rect>\n</svg>\n' },
+          { name: 'bad.toml', orig: 'port = 80\n', bad: '[broken\nport = 80\n' },
+        ];
+
+        for (const ic of invalidCases) {
+          const p = path.join(lintDir, ic.name);
+          fs.writeFileSync(p, ic.orig);
+
+          const wr = await putWrite({ path: p, content: ic.bad });
+          assert.equal(wr.status, 422, `Expected 422 on invalid ${ic.name}, got ${wr.status}`);
+          assert.equal(wr.body.lint?.ok, false);
+          assert.equal(wr.body.lint?.allowedFormat, true);
+          assert.ok(Array.isArray(wr.body.lint?.errors) && wr.body.lint.errors.length >= 1);
+          assert.equal(
+            typeof wr.body.lint.errors[0].line,
+            'number',
+            `Expected numeric line number for invalid ${ic.name}: ${JSON.stringify(wr.body.lint.errors)}`
+          );
+          // Disk file must NOT have been modified
+          assert.equal(fs.readFileSync(p, 'utf8'), ic.orig, `File ${ic.name} should not be modified on 422`);
+        }
+
+        // 3. Disallowed binary formats (.png and NUL bytes) -> 400 EVEN when skipLint: true
+        const pngPath = path.join(lintDir, 'photo.png');
+        const pngRes = await putWrite({ path: pngPath, content: 'not actually png', skipLint: true });
+        assert.equal(pngRes.status, 400);
+        assert.equal(pngRes.body.lint?.allowedFormat, false);
+        assert.equal(fs.existsSync(pngPath), false);
+
+        const nulPath = path.join(lintDir, 'nul.txt');
+        const nulRes = await putWrite({ path: nulPath, content: 'abc\0def', skipLint: true });
+        assert.equal(nulRes.status, 400);
+        assert.equal(nulRes.body.lint?.allowedFormat, false);
+        assert.equal(fs.existsSync(nulPath), false);
+
+        // 4. skipLint: true allows saving syntax-error text file ONLY when allowedFormat is true
+        const wipJsonPath = path.join(lintDir, 'wip.json');
+        const wipBad = '{ "incomplete": ';
+        const wipBlocked = await putWrite({ path: wipJsonPath, content: wipBad });
+        assert.equal(wipBlocked.status, 422);
+        assert.equal(fs.existsSync(wipJsonPath), false);
+
+        const wipForced = await putWrite({ path: wipJsonPath, content: wipBad, skipLint: true });
+        assert.equal(wipForced.status, 200);
+        assert.equal(wipForced.body.lint?.ok, false);
+        assert.equal(wipForced.body.lint?.allowedFormat, true);
+        assert.equal(fs.readFileSync(wipJsonPath, 'utf8'), wipBad);
+      } finally {
+        fs.rmSync(lintDir, { recursive: true, force: true });
       }
     });
 
@@ -1891,47 +1995,6 @@ async function runTests() {
         assert.equal(binBody.isBinary, true);
       } finally {
         fs.rmSync(tailDir, { recursive: true, force: true });
-      }
-    });
-
-    await test('GET /api/search finds plain, regex, case-sensitive, and glob-filtered matches', async () => {
-      const searchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-search-test-'));
-      try {
-        fs.mkdirSync(path.join(searchDir, 'src'), { recursive: true });
-        fs.mkdirSync(path.join(searchDir, 'node_modules/pkg'), { recursive: true });
-        fs.writeFileSync(path.join(searchDir, 'src/alpha.ts'), 'const Needle = 42;\nconst other = 1;\n');
-        fs.writeFileSync(path.join(searchDir, 'src/beta.md'), 'needle in markdown 123\n');
-        fs.writeFileSync(path.join(searchDir, 'node_modules/pkg/ignored.ts'), 'needle should be skipped\n');
-
-        // Plain case-insensitive search skips node_modules
-        const s1Res = await fetch(
-          `${baseUrl}/api/search?path=${encodeURIComponent(searchDir)}&q=needle`
-        );
-        assert.equal(s1Res.status, 200);
-        const s1 = await s1Res.json();
-        assert.equal(s1.totalMatches, 2);
-        assert.ok(['rg', 'node'].includes(s1.engine));
-        assert.ok(!s1.results.some((r) => r.relativePath.includes('node_modules')));
-
-        // Case-sensitive search matches only Needle in alpha.ts
-        const s2 = await (
-          await fetch(
-            `${baseUrl}/api/search?path=${encodeURIComponent(searchDir)}&q=Needle&caseSensitive=true`
-          )
-        ).json();
-        assert.equal(s2.totalMatches, 1);
-        assert.equal(s2.results[0].relativePath, 'src/alpha.ts');
-
-        // Regex + glob filter
-        const s3 = await (
-          await fetch(
-            `${baseUrl}/api/search?path=${encodeURIComponent(searchDir)}&q=${encodeURIComponent('markdown\\s+\\d+')}&regex=true&glob=${encodeURIComponent('*.md')}`
-          )
-        ).json();
-        assert.equal(s3.totalMatches, 1);
-        assert.equal(s3.results[0].relativePath, 'src/beta.md');
-      } finally {
-        fs.rmSync(searchDir, { recursive: true, force: true });
       }
     });
 

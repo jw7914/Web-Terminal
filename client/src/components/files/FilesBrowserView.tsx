@@ -28,6 +28,7 @@ import { api, ApiError } from '../../api';
 import type {
   DiffFileSummary,
   FileEntry,
+  FileLintResult,
   FileListResponse,
   FileReadResponse,
 } from '../../types';
@@ -109,6 +110,13 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveConflict, setSaveConflict] = useState(false);
+  const [linting, setLinting] = useState(false);
+  const [lintResult, setLintResult] = useState<FileLintResult | null>(null);
+  const [savedBadge, setSavedBadge] = useState<{
+    validator: string;
+    skippedLint?: boolean;
+    seq: number;
+  } | null>(null);
   const [imageZoomActual, setImageZoomActual] = useState(false);
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
   const [imageLoadError, setImageLoadError] = useState(false);
@@ -133,6 +141,8 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
 
     setSaveError(null);
     setSaveConflict(false);
+    setLintResult(null);
+    setSavedBadge(null);
     setImageZoomActual(false);
     setImageDims(null);
     setImageLoadError(false);
@@ -166,14 +176,63 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
     return () => window.cancelAnimationFrame(raf);
   }, [highlightLine, fileData?.path, fileData?.isBinary, isRasterImage]);
 
+  // Auto-fade "Linted & saved" badge after 4.5s
+  useEffect(() => {
+    if (!savedBadge) return;
+    const timer = window.setTimeout(() => setSavedBadge(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [savedBadge]);
+
+  const handleClearLint = useCallback(() => {
+    setLintResult(null);
+    setSaveError(null);
+    setSaveConflict(false);
+    setSavedBadge(null);
+  }, []);
+
+  const handleLintFile = useCallback(
+    async (nextContent: string) => {
+      if (!fileData?.path) return;
+      setLinting(true);
+      setSaveError(null);
+      setSaveConflict(false);
+      setSavedBadge(null);
+      try {
+        const res = await api.lintFile(fileData.path, nextContent);
+        setLintResult(res);
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : 'Failed to lint file');
+      } finally {
+        setLinting(false);
+      }
+    },
+    [fileData?.path]
+  );
+
   const handleSaveFile = useCallback(
-    async (nextContent: string, expectedMtimeMs: number | null) => {
+    async (
+      nextContent: string,
+      expectedMtimeMs: number | null,
+      opts?: { skipLint?: boolean }
+    ) => {
       if (!fileData?.path) return;
       setSaving(true);
       setSaveError(null);
       setSaveConflict(false);
+      setSavedBadge(null);
       try {
-        const res = await api.writeFile(fileData.path, nextContent, expectedMtimeMs);
+        const res = await api.writeFile(
+          fileData.path,
+          nextContent,
+          expectedMtimeMs,
+          Boolean(opts?.skipLint)
+        );
+        setLintResult(res.lint ?? null);
+        setSavedBadge({
+          validator: res.lint?.validator || fileData.language || 'text',
+          skippedLint: Boolean(opts?.skipLint && res.lint && !res.lint.ok),
+          seq: Date.now(),
+        });
         onFileSaved?.(fileData.path, nextContent, {
           size: res.size,
           mtime: res.mtime,
@@ -186,6 +245,10 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
           setSaveError(
             err.message || 'File was modified on disk since you opened it (409 Conflict).'
           );
+        } else if (err instanceof ApiError && err.lint) {
+          setLintResult(err.lint);
+          setSaveConflict(false);
+          setSaveError(null);
         } else {
           setSaveError(err instanceof Error ? err.message : 'Failed to save file');
         }
@@ -193,7 +256,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
         setSaving(false);
       }
     },
-    [fileData?.path, onFileSaved]
+    [fileData?.path, fileData?.language, onFileSaved]
   );
 
   const handlePreviewUnsavedDiff = useCallback(
@@ -668,6 +731,8 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                         onClick={() => {
                           setSaveError(null);
                           setSaveConflict(false);
+                          setLintResult(null);
+                          setSavedBadge(null);
                           setViewMode('edit');
                         }}
                         data-testid="file-mode-edit-btn"
@@ -876,11 +941,18 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                 saving={saving}
                 saveError={saveError}
                 isConflict={saveConflict}
+                linting={linting}
+                lintResult={lintResult}
+                savedBadge={savedBadge}
                 onSave={handleSaveFile}
+                onLint={handleLintFile}
+                onClearLint={handleClearLint}
                 onPreviewDiff={handlePreviewUnsavedDiff}
                 onClose={() => {
                   setSaveError(null);
                   setSaveConflict(false);
+                  setLintResult(null);
+                  setSavedBadge(null);
                   setViewMode(isMarkdown || isSvg ? 'preview' : isLogFile ? 'tail' : 'source');
                 }}
               />

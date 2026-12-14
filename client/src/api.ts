@@ -10,6 +10,7 @@ import type {
   DiffScope,
   DiffSummaryResponse,
   FileDiffResponse,
+  FileLintResult,
   FileListResponse,
   FileReadResponse,
   FileTailResponse,
@@ -23,19 +24,18 @@ import type {
   VcsActionResponse,
   VcsBranchesResponse,
   VcsHunkMode,
-  WorkspaceSearchParams,
-  WorkspaceSearchResponse,
 } from './types';
 
 export class ApiError extends Error {
   status: number;
   currentMtimeMs?: number;
   isBinary?: boolean;
+  lint?: FileLintResult;
 
   constructor(
     message: string,
     status: number,
-    extra?: { currentMtimeMs?: number; isBinary?: boolean }
+    extra?: { currentMtimeMs?: number; isBinary?: boolean; lint?: FileLintResult }
   ) {
     super(message);
     this.name = 'ApiError';
@@ -45,6 +45,9 @@ export class ApiError extends Error {
     }
     if (extra?.isBinary !== undefined) {
       this.isBinary = extra.isBinary;
+    }
+    if (extra?.lint !== undefined) {
+      this.lint = extra.lint;
     }
   }
 }
@@ -95,19 +98,25 @@ async function request<T>(
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
-    let extra: { currentMtimeMs?: number; isBinary?: boolean } | undefined;
+    let extra: { currentMtimeMs?: number; isBinary?: boolean; lint?: FileLintResult } | undefined;
     try {
       const data = (await res.json()) as {
         error?: string;
         message?: string;
         currentMtimeMs?: number;
         isBinary?: boolean;
+        lint?: FileLintResult;
       };
       message = data.error || data.message || message;
-      if (data.currentMtimeMs !== undefined || data.isBinary !== undefined) {
+      if (
+        data.currentMtimeMs !== undefined ||
+        data.isBinary !== undefined ||
+        data.lint !== undefined
+      ) {
         extra = {
           currentMtimeMs: data.currentMtimeMs,
           isBinary: data.isBinary,
+          lint: data.lint,
         };
       }
     } catch {
@@ -309,17 +318,32 @@ export const api = {
     return request<FileDiffResponse>(`/api/diffs/file?${params.toString()}`);
   },
 
+  lintFile: (filePath: string, content: string): Promise<FileLintResult> =>
+    request<FileLintResult>('/api/files/lint', {
+      method: 'POST',
+      body: JSON.stringify({ path: filePath, content }),
+    }),
+
   writeFile: (
     filePath: string,
     content: string,
-    expectedMtimeMs?: number | null
+    expectedMtimeMs?: number | null,
+    skipLint = false
   ): Promise<FileWriteResponse> => {
-    const body: { path: string; content: string; expectedMtimeMs?: number } = {
+    const body: {
+      path: string;
+      content: string;
+      expectedMtimeMs?: number;
+      skipLint?: boolean;
+    } = {
       path: filePath,
       content,
     };
     if (expectedMtimeMs !== null && expectedMtimeMs !== undefined) {
       body.expectedMtimeMs = expectedMtimeMs;
+    }
+    if (skipLint) {
+      body.skipLint = true;
     }
     return request<FileWriteResponse>('/api/files/write', {
       method: 'PUT',
@@ -352,24 +376,6 @@ export const api = {
       params.set('offset', String(offset));
     }
     return request<FileTailResponse>(`/api/files/tail?${params.toString()}`);
-  },
-
-  searchWorkspace: (
-    rootPath: string,
-    search: WorkspaceSearchParams,
-    maxResults = 200
-  ): Promise<WorkspaceSearchResponse> => {
-    const params = new URLSearchParams({
-      path: rootPath,
-      q: search.query,
-      regex: search.isRegex ? 'true' : 'false',
-      caseSensitive: search.caseSensitive ? 'true' : 'false',
-      maxResults: String(maxResults),
-    });
-    if (search.glob.trim()) {
-      params.set('glob', search.glob.trim());
-    }
-    return request<WorkspaceSearchResponse>(`/api/search?${params.toString()}`);
   },
 
   // Interactive VCS (Git / jj) Actions

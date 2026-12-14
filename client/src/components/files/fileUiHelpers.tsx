@@ -269,15 +269,83 @@ const HIGHLIGHTABLE_LANGS = new Set([
   'sql',
 ]);
 
+const LANGUAGE_ALIASES: Record<string, string> = {
+  ts: 'ts',
+  typescript: 'ts',
+  mts: 'ts',
+  cts: 'ts',
+  tsx: 'tsx',
+  js: 'js',
+  javascript: 'js',
+  mjs: 'js',
+  cjs: 'js',
+  jsx: 'jsx',
+  json: 'json',
+  jsonc: 'json',
+  py: 'py',
+  python: 'py',
+  pyw: 'py',
+  pyi: 'py',
+  rs: 'rs',
+  rust: 'rs',
+  go: 'go',
+  golang: 'go',
+  sh: 'sh',
+  bash: 'sh',
+  zsh: 'sh',
+  fish: 'sh',
+  shell: 'sh',
+  env: 'sh',
+  css: 'css',
+  scss: 'css',
+  less: 'css',
+  yaml: 'yaml',
+  yml: 'yaml',
+  toml: 'toml',
+  sql: 'sql',
+};
+
+export function resolveHighlightLanguage(language?: string, filePath?: string): string {
+  const normLang = (language || '').trim().toLowerCase().replace(/^\./, '');
+  if (normLang && LANGUAGE_ALIASES[normLang]) {
+    return LANGUAGE_ALIASES[normLang];
+  }
+  if (filePath) {
+    const cleanPath = filePath.replace(/\\/g, '/');
+    const base = (cleanPath.slice(cleanPath.lastIndexOf('/') + 1) || '').toLowerCase();
+    if (base.startsWith('.env') || base === 'dockerfile' || base === 'makefile') {
+      return 'sh';
+    }
+    const dotIdx = base.lastIndexOf('.');
+    if (dotIdx > 0) {
+      const ext = base.slice(dotIdx + 1);
+      if (LANGUAGE_ALIASES[ext]) {
+        return LANGUAGE_ALIASES[ext];
+      }
+    }
+  }
+  return normLang;
+}
+
+export function isHighlightableLanguage(language: string): boolean {
+  const resolved = resolveHighlightLanguage(language);
+  return HIGHLIGHTABLE_LANGS.has(resolved);
+}
+
 const TOKEN_REGEX =
   /(\/\/.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
 
-export function renderHighlightedLine(line: string, language: string): React.ReactNode {
-  if (!line || !HIGHLIGHTABLE_LANGS.has(language.toLowerCase())) {
-    return line || ' ';
+export function renderHighlightedLine(
+  line: string,
+  language: string,
+  options?: { emptyFallback?: string }
+): React.ReactNode {
+  const emptyFallback = options?.emptyFallback ?? ' ';
+  const lang = resolveHighlightLanguage(language);
+  if (!line || !HIGHLIGHTABLE_LANGS.has(lang)) {
+    return line || emptyFallback;
   }
 
-  const lang = language.toLowerCase();
   const nodes: React.ReactNode[] = [];
   let lastIdx = 0;
   let match: RegExpExecArray | null;
@@ -327,5 +395,5 @@ export function renderHighlightedLine(line: string, language: string): React.Rea
     nodes.push(line.slice(lastIdx));
   }
 
-  return nodes.length > 0 ? nodes : ' ';
+  return nodes.length > 0 ? nodes : emptyFallback;
 }

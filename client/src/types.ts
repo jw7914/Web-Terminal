@@ -145,6 +145,7 @@ export interface FileWriteResponse {
   mtime: string | number;
   mtimeMs: number;
   lineCount: number;
+  lint?: import('./components/files/featureTypes').FileLintResult;
 }
 
 export type DiffScope = 'all' | 'staged' | 'unstaged';
@@ -278,8 +279,6 @@ export interface ServicesResponse {
 export type {
   UnsavedDiffPreviewResponse,
   FileTailResponse,
-  WorkspaceSearchMatch,
-  WorkspaceSearchFileResult,
-  WorkspaceSearchResponse,
-  WorkspaceSearchParams,
+  FileLintIssue,
+  FileLintResult,
 } from './components/files/featureTypes';

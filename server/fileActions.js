@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { lintFileContent } from './fileLinter.js';
 import { parseUnifiedDiff, resolveUserPath } from './filesService.js';
 
 const execFile = promisify(execFileCb);
@@ -277,7 +278,11 @@ function buildUnifiedDiffFallback(oldText, newText, oldLabel, newLabel, contextL
   return `${out.join('\n')}\n`;
 }
 
-export async function writeFileAtomic(requestedPath, content, { expectedMtimeMs } = {}) {
+export async function writeFileAtomic(
+  requestedPath,
+  content,
+  { expectedMtimeMs, skipLint = false } = {}
+) {
   const resolved = resolveUserPath(requestedPath, { defaultToHome: false });
 
   if (typeof content !== 'string') {
@@ -286,6 +291,23 @@ export async function writeFileAtomic(requestedPath, content, { expectedMtimeMs 
   const contentBuf = Buffer.from(content, 'utf8');
   if (contentBuf.length > MAX_WRITE_BYTES) {
     throw createHttpError(413, `File content exceeds maximum size of ${MAX_WRITE_BYTES} bytes`);
+  }
+
+  const lint = await lintFileContent(resolved, content);
+  if (!lint.allowedFormat) {
+    const firstMsg = lint.errors[0]?.message || 'File format is not allowed for text editing';
+    throw createHttpError(400, firstMsg, { lint });
+  }
+  if (!lint.ok && !skipLint) {
+    const firstErr = lint.errors[0];
+    const loc =
+      firstErr?.line != null
+        ? ` (line ${firstErr.line}${firstErr.column != null ? `:${firstErr.column}` : ''})`
+        : '';
+    const msg = firstErr?.message
+      ? `Lint failed (${lint.validator})${loc}: ${firstErr.message}`
+      : `Lint failed (${lint.validator})`;
+    throw createHttpError(422, msg, { lint });
   }
 
   let parsedExpectedMtimeMs = null;
@@ -363,6 +385,7 @@ export async function writeFileAtomic(requestedPath, content, { expectedMtimeMs 
     mtime: newStat.mtime.toISOString(),
     mtimeMs: Math.floor(newStat.mtimeMs),
     lineCount: countTextLines(content),
+    lint,
   };
 }
 

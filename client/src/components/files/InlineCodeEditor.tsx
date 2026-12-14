@@ -9,10 +9,32 @@ import {
   Eye,
   Code2,
   RefreshCw,
+  ShieldCheck,
+  CheckCircle2,
 } from 'lucide-react';
 import type { DiffHunk } from '../../types';
 import { formatBytes } from '../../utils/format';
-import type { UnsavedDiffPreviewResponse } from './featureTypes';
+import type { FileLintResult, UnsavedDiffPreviewResponse } from './featureTypes';
+import {
+  isHighlightableLanguage,
+  renderHighlightedLine,
+  resolveHighlightLanguage,
+} from './fileUiHelpers';
+
+const MAX_HIGHLIGHT_LINES = 5000;
+
+const SHARED_EDITOR_METRICS: React.CSSProperties = {
+  tabSize: 2,
+  MozTabSize: 2,
+  whiteSpace: 'pre',
+  wordBreak: 'normal',
+  overflowWrap: 'normal',
+  letterSpacing: '0px',
+  fontVariantLigatures: 'none',
+  boxSizing: 'border-box',
+  margin: 0,
+  border: 0,
+} as React.CSSProperties;
 
 export interface InlineCodeEditorProps {
   filePath: string;
@@ -22,10 +44,35 @@ export interface InlineCodeEditorProps {
   saving: boolean;
   saveError: string | null;
   isConflict?: boolean;
-  onSave: (content: string, expectedMtimeMs: number | null) => Promise<void> | void;
+  linting?: boolean;
+  lintResult?: FileLintResult | null;
+  savedBadge?: { validator: string; skippedLint?: boolean; seq: number } | null;
+  onSave: (
+    content: string,
+    expectedMtimeMs: number | null,
+    opts?: { skipLint?: boolean }
+  ) => Promise<void> | void;
+  onLint?: (content: string) => Promise<void> | void;
+  onClearLint?: () => void;
   onPreviewDiff: (content: string) => Promise<UnsavedDiffPreviewResponse>;
   onClose: () => void;
   className?: string;
+}
+
+function computeOffsetForLineCol(text: string, targetLine: number, targetCol = 1): number {
+  const safeLine = Math.max(1, targetLine);
+  const safeCol = Math.max(1, targetCol);
+  let line = 1;
+  let idx = 0;
+  while (idx < text.length && line < safeLine) {
+    if (text.charCodeAt(idx) === 10) {
+      line += 1;
+    }
+    idx += 1;
+  }
+  let lineEnd = text.indexOf('\n', idx);
+  if (lineEnd === -1) lineEnd = text.length;
+  return Math.min(lineEnd, idx + (safeCol - 1));
 }
 
 function detectConflictError(saveError: string | null, isConflict?: boolean): boolean {
@@ -166,7 +213,12 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
   saving,
   saveError,
   isConflict,
+  linting = false,
+  lintResult = null,
+  savedBadge = null,
   onSave,
+  onLint,
+  onClearLint,
   onPreviewDiff,
   onClose,
   className = '',
@@ -180,6 +232,7 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const highlightRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const prevFilePathRef = useRef(filePath);
   const prevInitialContentRef = useRef(initialContent);
@@ -214,14 +267,33 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
   const isDirty = content !== initialContent;
   const conflictDetected = detectConflictError(saveError, isConflict);
 
-  const lineCount = useMemo(() => {
-    if (!content) return 1;
-    let count = 1;
-    for (let i = 0; i < content.length; i += 1) {
-      if (content.charCodeAt(i) === 10) count += 1;
+  const resolvedLanguage = useMemo(
+    () => resolveHighlightLanguage(language, filePath),
+    [language, filePath]
+  );
+
+  const normalizedLines = useMemo(
+    () => content.replace(/\r\n?/g, '\n').split('\n'),
+    [content]
+  );
+
+  const lineCount = normalizedLines.length;
+  const shouldHighlight =
+    lineCount <= MAX_HIGHLIGHT_LINES && isHighlightableLanguage(resolvedLanguage);
+
+  const highlightedNodes = useMemo(() => {
+    if (!shouldHighlight) {
+      const normalized = content.replace(/\r\n?/g, '\n');
+      return normalized.endsWith('\n') || normalized === '' ? `${normalized}\u200b` : normalized;
     }
-    return count;
-  }, [content]);
+    const total = normalizedLines.length;
+    return normalizedLines.map((line, i) => (
+      <React.Fragment key={i}>
+        {renderHighlightedLine(line, resolvedLanguage, { emptyFallback: '' })}
+        {i < total - 1 ? '\n' : line === '' ? '\u200b' : ''}
+      </React.Fragment>
+    ));
+  }, [content, normalizedLines, resolvedLanguage, shouldHighlight]);
 
   const byteSize = useMemo(() => {
     try {
@@ -239,11 +311,48 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
     return arr;
   }, [lineCount]);
 
+  const errorLineSet = useMemo(() => {
+    const set = new Set<number>();
+    if (lintResult && !lintResult.ok) {
+      for (const issue of lintResult.errors) {
+        if (typeof issue.line === 'number' && issue.line > 0) {
+          set.add(issue.line);
+        }
+      }
+    }
+    return set;
+  }, [lintResult]);
+
+  const warningLineSet = useMemo(() => {
+    const set = new Set<number>();
+    if (lintResult) {
+      for (const issue of lintResult.warnings) {
+        if (typeof issue.line === 'number' && issue.line > 0 && !errorLineSet.has(issue.line)) {
+          set.add(issue.line);
+        }
+      }
+    }
+    return set;
+  }, [lintResult, errorLineSet]);
+
   const syncScroll = useCallback(() => {
-    if (textareaRef.current && gutterRef.current) {
-      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (gutterRef.current) {
+      gutterRef.current.scrollTop = textarea.scrollTop;
+    }
+    if (highlightRef.current) {
+      highlightRef.current.scrollTop = textarea.scrollTop;
+      highlightRef.current.scrollLeft = textarea.scrollLeft;
     }
   }, []);
+
+  // Re-sync scroll offsets whenever content updates or returning from diff preview
+  useEffect(() => {
+    if (!previewMode) {
+      syncScroll();
+    }
+  }, [content, previewMode, syncScroll]);
 
   const updateCursorFromTarget = useCallback((el: HTMLTextAreaElement) => {
     setCursorPos(computeCursorLineCol(el.value, el.selectionStart ?? 0));
@@ -286,14 +395,52 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
   const handleSaveClick = useCallback(() => {
     if (saving || (!isDirty && !conflictDetected)) return;
     setConfirmExit(false);
-    void onSave(content, initialMtimeMs);
+    void onSave(content, initialMtimeMs, { skipLint: false });
   }, [conflictDetected, content, initialMtimeMs, isDirty, onSave, saving]);
 
   const handleForceSave = useCallback(() => {
     if (saving) return;
     setConfirmExit(false);
-    void onSave(content, null);
+    void onSave(content, null, { skipLint: false });
   }, [content, onSave, saving]);
+
+  const handleSaveAnyway = useCallback(() => {
+    if (saving || (lintResult && !lintResult.allowedFormat)) return;
+    setConfirmExit(false);
+    void onSave(content, initialMtimeMs, { skipLint: true });
+  }, [content, initialMtimeMs, lintResult, onSave, saving]);
+
+  const handleLintClick = useCallback(() => {
+    if (!onLint || linting || saving) return;
+    void onLint(content);
+  }, [content, linting, onLint, saving]);
+
+  const jumpToLineCol = useCallback(
+    (line: number, column?: number | null) => {
+      const targetLine = Math.max(1, Math.min(lineCount, line));
+      const targetCol = Math.max(1, column ?? 1);
+      const offset = computeOffsetForLineCol(content, targetLine, targetCol);
+
+      const applyJump = () => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.selectionStart = offset;
+        el.selectionEnd = offset;
+        el.scrollTop = Math.max(0, (targetLine - 4) * 20);
+        setCursorPos({ line: targetLine, col: targetCol });
+        syncScroll();
+      };
+
+      if (previewMode) {
+        setPreviewMode(false);
+        window.requestAnimationFrame(applyJump);
+      } else {
+        applyJump();
+      }
+    },
+    [content, lineCount, previewMode, syncScroll]
+  );
 
   const handleRevert = useCallback(() => {
     if (!isDirty || saving) return;
@@ -303,14 +450,16 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
     setPreviewMode(false);
     setConfirmExit(false);
     setCursorPos({ line: 1, col: 1 });
+    onClearLint?.();
     window.requestAnimationFrame(() => {
       if (textareaRef.current) {
         textareaRef.current.scrollTop = 0;
+        textareaRef.current.scrollLeft = 0;
         syncScroll();
         textareaRef.current.focus();
       }
     });
-  }, [initialContent, isDirty, saving, syncScroll]);
+  }, [initialContent, isDirty, onClearLint, saving, syncScroll]);
 
   const handleRequestClose = useCallback(() => {
     if (saving) return;
@@ -355,10 +504,12 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
             const nextPos = Math.max(lineStart, start - removable);
             setContent(nextVal);
             setConfirmExit(false);
+            onClearLint?.();
             window.requestAnimationFrame(() => {
               el.selectionStart = nextPos;
               el.selectionEnd = nextPos;
               setCursorPos(computeCursorLineCol(nextVal, nextPos));
+              syncScroll();
             });
           }
           return;
@@ -368,14 +519,26 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
         const nextPos = start + 2;
         setContent(nextVal);
         setConfirmExit(false);
+        onClearLint?.();
         window.requestAnimationFrame(() => {
           el.selectionStart = nextPos;
           el.selectionEnd = nextPos;
           setCursorPos(computeCursorLineCol(nextVal, nextPos));
+          syncScroll();
         });
       }
     },
-    [conflictDetected, content, handleRequestClose, initialMtimeMs, isDirty, onSave, saving]
+    [
+      conflictDetected,
+      content,
+      handleRequestClose,
+      initialMtimeMs,
+      isDirty,
+      onClearLint,
+      onSave,
+      saving,
+      syncScroll,
+    ]
   );
 
   // Global keyboard handler when in Preview Diff mode (so Cmd+S and Esc still work seamlessly)
@@ -418,9 +581,49 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
             <span>{isDirty ? 'Unsaved changes' : 'No unsaved changes'}</span>
           </span>
 
-          {language && (
+          {(language || resolvedLanguage) && (
             <span className="px-1.5 py-0.5 rounded bg-[#111722] border border-[#1e2c45] text-[10.5px] font-mono uppercase text-[#60a5fa]">
-              {language}
+              {language || resolvedLanguage}
+            </span>
+          )}
+
+          {savedBadge && !isDirty && (
+            <span
+              data-testid="inline-editor-saved-badge"
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                savedBadge.skippedLint
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+              }`}
+            >
+              <CheckCircle2
+                className={`w-3 h-3 shrink-0 ${
+                  savedBadge.skippedLint ? 'text-amber-400' : 'text-[#15cd72]'
+                }`}
+              />
+              <span>{savedBadge.skippedLint ? 'Saved (lint skipped)' : 'Linted & saved'}</span>
+              <span
+                className={`px-1 rounded font-mono text-[10px] ${
+                  savedBadge.skippedLint
+                    ? 'bg-amber-500/20 text-amber-200'
+                    : 'bg-emerald-500/20 text-emerald-300'
+                }`}
+              >
+                {savedBadge.validator}
+              </span>
+            </span>
+          )}
+
+          {!savedBadge && lintResult?.ok && (
+            <span
+              data-testid="inline-editor-lint-ok-badge"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 border border-emerald-500/35 text-emerald-200"
+            >
+              <ShieldCheck className="w-3 h-3 text-[#15cd72] shrink-0" />
+              <span>Lint OK</span>
+              <span className="px-1 rounded bg-emerald-500/20 font-mono text-[10px] text-emerald-300">
+                {lintResult.validator}
+              </span>
             </span>
           )}
 
@@ -433,6 +636,24 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+          {onLint && (
+            <button
+              type="button"
+              onClick={handleLintClick}
+              disabled={linting || saving}
+              data-testid="inline-editor-lint-btn"
+              title="Lint syntax & verify file format"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#111722] hover:bg-[#1b2433] border border-[#1e2c45] text-[11.5px] font-medium text-[#cbd5e1] hover:text-white transition-colors disabled:opacity-50"
+            >
+              {linting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0080ff]" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 text-[#3b9eff]" />
+              )}
+              <span>{linting ? 'Linting...' : 'Lint'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleTogglePreview}
@@ -485,9 +706,9 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
           <button
             type="button"
             onClick={handleSaveClick}
-            disabled={!isDirty || saving}
+            disabled={saving || (!isDirty && !conflictDetected)}
             data-testid="inline-editor-save-btn"
-            title="Save changes (Ctrl/Cmd+S)"
+            title="Lint & save changes (Ctrl/Cmd+S)"
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[11.5px] font-semibold transition-colors shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
@@ -538,6 +759,128 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
         </div>
       )}
 
+      {/* Lint Errors / Format Disallowed Panel */}
+      {lintResult && !lintResult.ok && (
+        <div
+          data-testid="inline-editor-lint-errors"
+          className="px-3.5 py-2.5 bg-rose-950/60 border-b border-rose-500/45 text-rose-100 text-[12px] space-y-2 shrink-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="font-semibold text-[12px]">
+                {!lintResult.allowedFormat
+                  ? 'File Format Not Allowed for Text Editing'
+                  : `Lint Check Failed (${lintResult.errors.length} ${
+                      lintResult.errors.length === 1 ? 'error' : 'errors'
+                    }) — File Not Saved`}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/35 font-mono text-[10px] text-rose-200 shrink-0">
+                {lintResult.validator}
+              </span>
+            </div>
+
+            {lintResult.allowedFormat && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstWithLine = lintResult.errors.find(
+                      (e) => typeof e.line === 'number' && e.line > 0
+                    );
+                    if (firstWithLine && firstWithLine.line) {
+                      jumpToLineCol(firstWithLine.line, firstWithLine.column);
+                    } else {
+                      textareaRef.current?.focus();
+                    }
+                  }}
+                  data-testid="inline-editor-fix-retry-btn"
+                  className="px-2.5 py-1 rounded-md bg-[#161e2b] hover:bg-[#1e2c45] border border-[#2d3b54] text-[11px] font-medium text-[#e2e8f0] transition-colors"
+                >
+                  Fix &amp; Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAnyway}
+                  disabled={saving}
+                  data-testid="inline-editor-save-anyway-btn"
+                  title="Skip lint check and write file anyway"
+                  className="px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/35 text-[11px] font-medium text-rose-200 transition-colors disabled:opacity-45"
+                >
+                  Save Anyway
+                </button>
+              </div>
+            )}
+          </div>
+
+          <ul className="space-y-1 max-h-36 overflow-y-auto dark-scroll">
+            {lintResult.errors.map((issue, idx) => {
+              const hasLine = typeof issue.line === 'number' && issue.line > 0;
+              const locLabel = hasLine
+                ? `Line ${issue.line}${
+                    typeof issue.column === 'number' && issue.column > 0 ? `:${issue.column}` : ''
+                  }`
+                : null;
+              return (
+                <li key={idx}>
+                  {hasLine ? (
+                    <button
+                      type="button"
+                      onClick={() => jumpToLineCol(issue.line!, issue.column)}
+                      data-testid={`lint-issue-${idx}`}
+                      className="w-full text-left px-2 py-1 rounded bg-black/25 hover:bg-rose-500/20 border border-rose-500/20 hover:border-rose-400/45 flex items-baseline gap-2 transition-colors"
+                    >
+                      <span className="font-mono text-[11px] font-semibold text-rose-300 shrink-0 underline decoration-rose-400/50">
+                        {locLabel}
+                      </span>
+                      <span className="text-[11.5px] text-rose-100 break-words">
+                        {issue.message}
+                      </span>
+                    </button>
+                  ) : (
+                    <div
+                      data-testid={`lint-issue-${idx}`}
+                      className="px-2 py-1 rounded bg-black/25 border border-rose-500/20 text-[11.5px] text-rose-100 break-words"
+                    >
+                      {issue.message}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {/* Lint Warnings (non-blocking) */}
+      {lintResult && lintResult.ok && lintResult.warnings.length > 0 && (
+        <div
+          data-testid="inline-editor-lint-warnings"
+          className="px-3.5 py-1.5 bg-amber-950/45 border-b border-amber-500/35 text-amber-100 text-[11.5px] space-y-1 shrink-0"
+        >
+          {lintResult.warnings.map((w, idx) => (
+            <div key={idx} className="flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              {typeof w.line === 'number' && w.line > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => jumpToLineCol(w.line!, w.column)}
+                  className="text-left hover:underline"
+                >
+                  <span className="font-mono font-semibold text-amber-300 mr-1.5">
+                    Line {w.line}
+                    {typeof w.column === 'number' && w.column > 0 ? `:${w.column}` : ''}
+                  </span>
+                  {w.message}
+                </button>
+              ) : (
+                <span>{w.message}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Save Error / 409 Conflict Banner */}
       {saveError && (
         <div
@@ -562,18 +905,24 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleForceSave}
-              disabled={saving}
-              data-testid="inline-editor-force-save-btn"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-amber-100 text-[11.5px] font-semibold transition-colors disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-              <span>Force Save</span>
-            </button>
-          </div>
+          {conflictDetected && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleForceSave}
+                disabled={saving}
+                data-testid="inline-editor-force-save-btn"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-amber-100 text-[11.5px] font-semibold transition-colors disabled:opacity-50"
+              >
+                {saving ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Save className="w-3 h-3" />
+                )}
+                <span>Force Save</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -619,42 +968,86 @@ export const InlineCodeEditor: React.FC<InlineCodeEditorProps> = ({
           <div
             ref={gutterRef}
             aria-hidden="true"
-            className="w-14 shrink-0 overflow-hidden select-none bg-[#0e141d] border-r border-[#1b2330] text-right font-mono text-[11px] leading-[1.6] text-[#4b586e] pt-3 pb-8 pr-3 pl-2 tabular-nums"
+            className="w-14 shrink-0 overflow-hidden select-none bg-[#0e141d] border-r border-[#1b2330] text-right font-mono text-[11px] leading-[20px] text-[#4b586e] pt-3 pb-10 pr-2.5 pl-1.5 tabular-nums"
           >
-            {lineNumbers.map((num) => (
-              <div
-                key={num}
-                className={`h-[19.2px] leading-[19.2px] ${
-                  num === cursorPos.line ? 'text-[#93c5fd] font-semibold' : ''
-                }`}
-              >
-                {num}
-              </div>
-            ))}
+            {lineNumbers.map((num) => {
+              const hasErr = errorLineSet.has(num);
+              const hasWarn = warningLineSet.has(num);
+              return (
+                <div
+                  key={num}
+                  data-lint-error={hasErr ? 'true' : undefined}
+                  className={`h-[20px] leading-[20px] flex items-center justify-end gap-1 -mx-1.5 px-1.5 ${
+                    hasErr
+                      ? 'bg-rose-500/20 text-rose-300 font-semibold'
+                      : hasWarn
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : num === cursorPos.line
+                          ? 'text-[#93c5fd] font-semibold'
+                          : ''
+                  }`}
+                >
+                  {hasErr && <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />}
+                  {!hasErr && hasWarn && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                  )}
+                  <span>{num}</span>
+                </div>
+              );
+            })}
           </div>
 
-          {/* Code Textarea */}
-          <textarea
-            ref={textareaRef}
-            value={content}
-            onChange={(e) => {
-              setContent(e.target.value);
-              setConfirmExit(false);
-              updateCursorFromTarget(e.target);
-            }}
-            onScroll={syncScroll}
-            onKeyDown={handleTextareaKeyDown}
-            onClick={(e) => updateCursorFromTarget(e.currentTarget)}
-            onKeyUp={(e) => updateCursorFromTarget(e.currentTarget)}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            autoComplete="off"
-            wrap="off"
-            data-testid="inline-editor-textarea"
-            aria-label={`Edit ${filePath}`}
-            className="flex-1 min-w-0 min-h-0 resize-none bg-[#0b1017] text-[#e2e8f0] caret-[#3b9eff] font-mono text-[12px] leading-[19.2px] py-3 px-3.5 focus:outline-none overflow-auto dark-scroll selection:bg-[#0069ff]/35"
-          />
+          {/* Synchronized Syntax-Highlighted Backdrop + Transparent Textarea */}
+          <div className="relative flex-1 min-w-0 min-h-0 overflow-hidden bg-[#0b1017]">
+            <pre
+              ref={highlightRef}
+              aria-hidden="true"
+              data-testid="inline-editor-highlight-layer"
+              data-language={resolvedLanguage || 'plain'}
+              style={{
+                ...SHARED_EDITOR_METRICS,
+                paddingTop: '12px',
+                paddingLeft: '14px',
+                paddingRight: '32px',
+                paddingBottom: '32px',
+              }}
+              className="absolute inset-0 overflow-hidden pointer-events-none select-none font-mono font-normal text-[12.5px] leading-[20px] text-[#e2e8f0]"
+            >
+              {highlightedNodes}
+            </pre>
+
+            <textarea
+              ref={textareaRef}
+              value={content}
+              onChange={(e) => {
+                setContent(e.target.value);
+                setConfirmExit(false);
+                onClearLint?.();
+                updateCursorFromTarget(e.target);
+                syncScroll();
+              }}
+              onScroll={syncScroll}
+              onKeyDown={handleTextareaKeyDown}
+              onClick={(e) => updateCursorFromTarget(e.currentTarget)}
+              onKeyUp={(e) => updateCursorFromTarget(e.currentTarget)}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              wrap="off"
+              data-testid="inline-editor-textarea"
+              aria-label={`Edit ${filePath}`}
+              style={{
+                ...SHARED_EDITOR_METRICS,
+                paddingTop: '12px',
+                paddingLeft: '14px',
+                paddingRight: '14px',
+                paddingBottom: '12px',
+                caretColor: '#f8fafc',
+              }}
+              className="absolute inset-0 w-full h-full resize-none bg-transparent text-transparent selection:text-transparent selection:bg-[#0069ff]/35 caret-[#f8fafc] font-mono font-normal text-[12.5px] leading-[20px] focus:outline-none overflow-auto dark-scroll"
+            />
+          </div>
         </div>
       )}
 

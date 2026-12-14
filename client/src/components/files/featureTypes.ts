@@ -17,32 +17,18 @@ export interface FileTailResponse {
   chunk: string;
 }
 
-export interface WorkspaceSearchMatch {
-  line: number;
-  column: number;
-  text: string;
-  matchStart: number;
-  matchEnd: number;
+export interface FileLintIssue {
+  line: number | null;
+  column: number | null;
+  message: string;
+  severity: 'error' | 'warning';
 }
 
-export interface WorkspaceSearchFileResult {
-  path: string;
-  relativePath: string;
-  matches: WorkspaceSearchMatch[];
-}
-
-export interface WorkspaceSearchResponse {
-  rootPath: string;
-  engine: 'rg' | 'node' | string;
-  query: string;
-  totalMatches: number;
-  truncated: boolean;
-  results: WorkspaceSearchFileResult[];
-}
-
-export interface WorkspaceSearchParams {
-  query: string;
-  isRegex: boolean;
-  caseSensitive: boolean;
-  glob: string;
+export interface FileLintResult {
+  ok: boolean;
+  allowedFormat: boolean;
+  validator: string;
+  language: string;
+  errors: FileLintIssue[];
+  warnings: FileLintIssue[];
 }
