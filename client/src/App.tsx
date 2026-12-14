@@ -15,6 +15,11 @@ import { clamp } from './utils/format';
 import { Sidebar } from './components/Sidebar';
 import { ConsoleToolbar } from './components/ConsoleToolbar';
 import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane';
+import {
+  TerminalDropOverlay,
+  type TerminalDropAction,
+  type TerminalSplitDirection,
+} from './components/TerminalDropOverlay';
 import { FilesDiffsPanel } from './components/FilesDiffsPanel';
 import { NewSessionModal } from './components/NewSessionModal';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -27,6 +32,47 @@ const STORAGE_FONT_KEY = 'termocean_font_size';
 const STORAGE_SIDEBAR_KEY = 'termocean_sidebar_open';
 const STORAGE_SESSION_ORDER_KEY = 'web_terminal_session_order';
 const STORAGE_EXPLORER_SPLIT_RATIO_KEY = 'termocean_explorer_split_ratio';
+const STORAGE_TERMINAL_SPLIT_RATIO_KEY = 'termocean_terminal_split_ratio';
+const STORAGE_TERMINAL_SPLIT_DIR_KEY = 'termocean_terminal_split_direction';
+
+function loadSavedTerminalSplitRatio(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_TERMINAL_SPLIT_RATIO_KEY);
+    if (raw) {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed)) return clamp(parsed, 20, 80);
+    }
+  } catch {
+    // ignore
+  }
+  return 50;
+}
+
+function saveTerminalSplitRatio(ratio: number): void {
+  try {
+    localStorage.setItem(STORAGE_TERMINAL_SPLIT_RATIO_KEY, String(Math.round(ratio * 10) / 10));
+  } catch {
+    // ignore
+  }
+}
+
+function loadSavedTerminalSplitDirection(): TerminalSplitDirection {
+  try {
+    const raw = localStorage.getItem(STORAGE_TERMINAL_SPLIT_DIR_KEY);
+    if (raw === 'horizontal' || raw === 'vertical') return raw;
+  } catch {
+    // ignore
+  }
+  return 'horizontal';
+}
+
+function saveTerminalSplitDirection(dir: TerminalSplitDirection): void {
+  try {
+    localStorage.setItem(STORAGE_TERMINAL_SPLIT_DIR_KEY, dir);
+  } catch {
+    // ignore
+  }
+}
 
 function loadSavedExplorerSplitRatio(): number {
   try {
@@ -153,6 +199,14 @@ export const App: React.FC = () => {
   const [explorerMounted, setExplorerMounted] = useState(false);
   const [lastExplorerTab, setLastExplorerTab] = useState<'files' | 'diffs'>('files');
   const [splitMode, setSplitMode] = useState(false);
+  const [splitDirection, setSplitDirection] = useState<TerminalSplitDirection>(
+    loadSavedTerminalSplitDirection
+  );
+  const [terminalSplitRatio, setTerminalSplitRatio] = useState<number>(
+    loadSavedTerminalSplitRatio
+  );
+  const [isDraggingTerminalSplit, setIsDraggingTerminalSplit] = useState(false);
+  const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
   const [primarySessionId, setPrimarySessionId] = useState<string | null>(null);
   const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null);
   const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary');
@@ -176,10 +230,15 @@ export const App: React.FC = () => {
   const secondaryPaneRef = useRef<TerminalPaneHandle>(null);
   const consoleCardRef = useRef<HTMLDivElement>(null);
   const mainViewportRef = useRef<HTMLElement>(null);
+  const terminalPanesContainerRef = useRef<HTMLDivElement>(null);
   const explorerSplitRatioRef = useRef<number>(explorerSplitRatio);
   explorerSplitRatioRef.current = explorerSplitRatio;
+  const terminalSplitRatioRef = useRef<number>(terminalSplitRatio);
+  terminalSplitRatioRef.current = terminalSplitRatio;
   const dragFitRafRef = useRef<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const terminalDragFitRafRef = useRef<number | null>(null);
+  const terminalDragCleanupRef = useRef<(() => void) | null>(null);
   const bootstrappedRef = useRef(false);
   const isAuthorizedRef = useRef(false);
   const handlingUnauthorizedRef = useRef(false);
@@ -257,6 +316,7 @@ export const App: React.FC = () => {
     setActiveView('terminal');
     setExplorerSplit(false);
     setExplorerMounted(false);
+    setDraggingSessionId(null);
     setPaneStatuses({});
     setNewModalOpen(false);
     setConfirmDeleteSession(null);
@@ -477,7 +537,16 @@ export const App: React.FC = () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [sidebarOpen, splitMode, isFullscreen, showTerminal, explorerSplit, isWideViewport, fitTerminalsNow]);
+  }, [
+    sidebarOpen,
+    splitMode,
+    splitDirection,
+    isFullscreen,
+    showTerminal,
+    explorerSplit,
+    isWideViewport,
+    fitTerminalsNow,
+  ]);
 
   const handleChangeView = useCallback(
     (nextView: WorkspaceView) => {
@@ -497,8 +566,236 @@ export const App: React.FC = () => {
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
+      terminalDragCleanupRef.current?.();
     };
   }, []);
+
+  // Global safety net so drag-to-split overlay never gets stuck if drag ends outside drop targets
+  useEffect(() => {
+    if (!draggingSessionId) return;
+    const clearDrag = () => setDraggingSessionId(null);
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+    };
+  }, [draggingSessionId]);
+
+  const handleDragSessionStart = useCallback((sessionId: string) => {
+    setDraggingSessionId(sessionId);
+  }, []);
+
+  const handleDragSessionEnd = useCallback(() => {
+    setDraggingSessionId(null);
+  }, []);
+
+  const handleToggleSplitDirection = useCallback(() => {
+    setSplitDirection((prev) => {
+      const next: TerminalSplitDirection = prev === 'horizontal' ? 'vertical' : 'horizontal';
+      saveTerminalSplitDirection(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetTerminalSplitRatio = useCallback(() => {
+    setTerminalSplitRatio(50);
+    terminalSplitRatioRef.current = 50;
+    saveTerminalSplitRatio(50);
+    window.requestAnimationFrame(fitTerminalsNow);
+    window.setTimeout(fitTerminalsNow, 60);
+  }, [fitTerminalsNow]);
+
+  const handleTerminalSplitPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const container = terminalPanesContainerRef.current;
+      if (!container) return;
+
+      setIsDraggingTerminalSplit(true);
+      const horizontal = splitDirection === 'horizontal';
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = horizontal ? 'col-resize' : 'row-resize';
+      document.body.style.userSelect = 'none';
+
+      const scheduleFit = () => {
+        if (terminalDragFitRafRef.current !== null) return;
+        terminalDragFitRafRef.current = window.requestAnimationFrame(() => {
+          terminalDragFitRafRef.current = null;
+          fitTerminalsNow();
+        });
+      };
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const rect = container.getBoundingClientRect();
+        const rawPct = horizontal
+          ? ((moveEvent.clientX - rect.left) / Math.max(rect.width, 1)) * 100
+          : ((moveEvent.clientY - rect.top) / Math.max(rect.height, 1)) * 100;
+        const clamped = clamp(rawPct, 20, 80);
+        terminalSplitRatioRef.current = clamped;
+        setTerminalSplitRatio(clamped);
+        scheduleFit();
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        terminalDragCleanupRef.current = null;
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        if (terminalDragFitRafRef.current !== null) {
+          window.cancelAnimationFrame(terminalDragFitRafRef.current);
+          terminalDragFitRafRef.current = null;
+        }
+        setIsDraggingTerminalSplit(false);
+        saveTerminalSplitRatio(terminalSplitRatioRef.current);
+        window.requestAnimationFrame(fitTerminalsNow);
+        window.setTimeout(fitTerminalsNow, 80);
+      };
+
+      terminalDragCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+    },
+    [splitDirection, fitTerminalsNow]
+  );
+
+  const handleTerminalSplitDividerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const decKey = splitDirection === 'horizontal' ? 'ArrowLeft' : 'ArrowUp';
+      const incKey = splitDirection === 'horizontal' ? 'ArrowRight' : 'ArrowDown';
+      if (e.key === decKey || e.key === incKey) {
+        e.preventDefault();
+        const delta = e.key === decKey ? -2 : 2;
+        const next = clamp(terminalSplitRatioRef.current + delta, 20, 80);
+        terminalSplitRatioRef.current = next;
+        setTerminalSplitRatio(next);
+        saveTerminalSplitRatio(next);
+        window.requestAnimationFrame(fitTerminalsNow);
+      } else if (e.key === 'Home' || e.key === '0') {
+        e.preventDefault();
+        handleResetTerminalSplitRatio();
+      }
+    },
+    [splitDirection, fitTerminalsNow, handleResetTerminalSplitRatio]
+  );
+
+  const handleDropSessionOnTerminal = useCallback(
+    (draggedId: string, action: TerminalDropAction) => {
+      if (!draggedId || !sessions.some((s) => s.id === draggedId)) return;
+
+      const { zone, targetPane } = action;
+      const focusAfter = (pane: 'primary' | 'secondary') => {
+        window.setTimeout(() => {
+          if (pane === 'secondary') {
+            secondaryPaneRef.current?.focus();
+          } else {
+            primaryPaneRef.current?.focus();
+          }
+          fitTerminalsNow();
+        }, 40);
+      };
+
+      // Case 1 & 2: Single pane mode
+      if (!splitMode || !secondarySessionId) {
+        if (draggedId === primarySessionId) return;
+        if (!primarySessionId || zone === 'center') {
+          setPrimarySessionId(draggedId);
+          setFocusedPane('primary');
+          focusAfter('primary');
+          return;
+        }
+        const nextDir: TerminalSplitDirection =
+          zone === 'top' || zone === 'bottom' ? 'vertical' : 'horizontal';
+        setSplitDirection(nextDir);
+        saveTerminalSplitDirection(nextDir);
+        setSplitMode(true);
+        if (zone === 'left' || zone === 'top') {
+          setPrimarySessionId(draggedId);
+          setSecondarySessionId(primarySessionId);
+          setFocusedPane('primary');
+          focusAfter('primary');
+        } else {
+          setSecondarySessionId(draggedId);
+          setFocusedPane('secondary');
+          focusAfter('secondary');
+        }
+        return;
+      }
+
+      // Case 3: Already in split mode and dragging one of the active split panes
+      if (draggedId === primarySessionId || draggedId === secondarySessionId) {
+        const otherId =
+          draggedId === primarySessionId ? secondarySessionId : primarySessionId;
+        if (!otherId) return;
+
+        if (zone === 'center') {
+          if (draggedId === primarySessionId && targetPane === 'secondary') {
+            setPrimarySessionId(otherId);
+            setSecondarySessionId(draggedId);
+            setFocusedPane('secondary');
+            focusAfter('secondary');
+          } else if (draggedId === secondarySessionId && targetPane === 'primary') {
+            setPrimarySessionId(draggedId);
+            setSecondarySessionId(otherId);
+            setFocusedPane('primary');
+            focusAfter('primary');
+          }
+          return;
+        }
+
+        const nextDir: TerminalSplitDirection =
+          zone === 'top' || zone === 'bottom' ? 'vertical' : 'horizontal';
+        setSplitDirection(nextDir);
+        saveTerminalSplitDirection(nextDir);
+        if (zone === 'left' || zone === 'top') {
+          setPrimarySessionId(draggedId);
+          setSecondarySessionId(otherId);
+          setFocusedPane('primary');
+          focusAfter('primary');
+        } else {
+          setPrimarySessionId(otherId);
+          setSecondarySessionId(draggedId);
+          setFocusedPane('secondary');
+          focusAfter('secondary');
+        }
+        return;
+      }
+
+      // Case 4: Already in split mode and dragging a 3rd session
+      if (zone === 'center') {
+        if (targetPane === 'secondary') {
+          setSecondarySessionId(draggedId);
+          setFocusedPane('secondary');
+          focusAfter('secondary');
+        } else {
+          setPrimarySessionId(draggedId);
+          setFocusedPane('primary');
+          focusAfter('primary');
+        }
+        return;
+      }
+
+      const nextDir: TerminalSplitDirection =
+        zone === 'top' || zone === 'bottom' ? 'vertical' : 'horizontal';
+      setSplitDirection(nextDir);
+      saveTerminalSplitDirection(nextDir);
+      if (zone === 'left' || zone === 'top') {
+        setPrimarySessionId(draggedId);
+        setFocusedPane('primary');
+        focusAfter('primary');
+      } else {
+        setSecondarySessionId(draggedId);
+        setFocusedPane('secondary');
+        focusAfter('secondary');
+      }
+    },
+    [sessions, splitMode, primarySessionId, secondarySessionId, fitTerminalsNow]
+  );
 
   const handleToggleExplorerSplit = useCallback(() => {
     if (explorerSplit) {
@@ -992,6 +1289,7 @@ export const App: React.FC = () => {
         primarySessionId={primarySessionId}
         secondarySessionId={secondarySessionId}
         splitMode={splitMode}
+        splitDirection={splitDirection}
         activeSessionId={activeSessionId}
         fontSize={fontSize}
         themeId={themeId}
@@ -1002,6 +1300,8 @@ export const App: React.FC = () => {
         onRenameSession={handleRenameSession}
         onRequestDeleteSession={handleRequestDeleteSession}
         onReorderSessions={handleReorderSessions}
+        onDragSessionStart={handleDragSessionStart}
+        onDragSessionEnd={handleDragSessionEnd}
         onFontSizeChange={handleFontSizeChange}
         onThemeChange={handleThemeChange}
         onDownloadTranscript={handleDownloadTranscript}
@@ -1031,6 +1331,7 @@ export const App: React.FC = () => {
             primarySessionId={primarySessionId}
             secondarySessionId={secondarySessionId}
             splitMode={splitMode}
+            splitDirection={splitDirection}
             focusedPane={focusedPane}
             activePaneStatus={activePaneStatus}
             isFullscreen={isFullscreen}
@@ -1038,6 +1339,8 @@ export const App: React.FC = () => {
             onQuickCreateSession={handleQuickCreateSession}
             onRequestDeleteSession={handleRequestDeleteSession}
             onReorderSessions={handleReorderSessions}
+            onDragSessionStart={handleDragSessionStart}
+            onDragSessionEnd={handleDragSessionEnd}
             onToggleSplitMode={() => void handleToggleSplitMode()}
             onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
             onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
@@ -1088,8 +1391,8 @@ export const App: React.FC = () => {
                 !showTerminal
                   ? 'hidden'
                   : explorerSplit
-                    ? 'shrink-0 flex min-h-0 min-w-0 overflow-hidden'
-                    : 'flex-1 flex min-h-0 min-w-0 overflow-hidden'
+                    ? 'relative shrink-0 flex min-h-0 min-w-0 overflow-hidden'
+                    : 'relative flex-1 flex min-h-0 min-w-0 overflow-hidden'
               }
             >
               {initialLoading ? (
@@ -1120,49 +1423,153 @@ export const App: React.FC = () => {
                   </button>
                 </div>
               ) : (
-                <div className="flex-1 flex min-h-0 min-w-0 divide-x divide-[#1e2c45]">
-                  {/* Primary (Left) Terminal Pane */}
-                  <TerminalPane
-                    key={primarySession.id}
-                    ref={primaryPaneRef}
-                    sessionId={primarySession.id}
-                    sessionName={primarySession.name}
-                    themeId={themeId}
-                    fontSize={fontSize}
-                    isFocused={!splitMode || focusedPane === 'primary'}
-                    showPaneHeader={splitMode}
-                    paneLabel="Left"
-                    onFocusPane={() => setFocusedPane('primary')}
-                    onStatusChange={handlePaneStatusChange}
-                    onSessionUpdate={handleSessionUpdate}
-                    onSessionExit={handleSessionExit}
-                    onUnauthorized={handleUnauthorized}
-                  />
-
-                  {/* Secondary (Right) Terminal Pane when Split Mode is active */}
-                  {splitMode && secondarySession && (
+                <div
+                  ref={terminalPanesContainerRef}
+                  data-terminal-split-direction={splitDirection}
+                  className={`flex-1 flex min-h-0 min-w-0 overflow-hidden ${
+                    splitMode && secondarySession && splitDirection === 'vertical'
+                      ? 'flex-col'
+                      : 'flex-row'
+                  }`}
+                >
+                  {/* Primary (Left / Top) Terminal Pane wrapper kept stable across split toggles */}
+                  <div
+                    style={
+                      splitMode && secondarySession
+                        ? splitDirection === 'horizontal'
+                          ? {
+                              flexBasis: `${terminalSplitRatio}%`,
+                              width: `${terminalSplitRatio}%`,
+                            }
+                          : {
+                              flexBasis: `${terminalSplitRatio}%`,
+                              height: `${terminalSplitRatio}%`,
+                            }
+                        : undefined
+                    }
+                    className={
+                      splitMode && secondarySession
+                        ? 'shrink-0 flex min-h-0 min-w-0 overflow-hidden'
+                        : 'flex-1 flex min-h-0 min-w-0 overflow-hidden'
+                    }
+                  >
                     <TerminalPane
-                      key={`split-${secondarySession.id}`}
-                      ref={secondaryPaneRef}
-                      sessionId={secondarySession.id}
-                      sessionName={secondarySession.name}
+                      key={primarySession.id}
+                      ref={primaryPaneRef}
+                      sessionId={primarySession.id}
+                      sessionName={primarySession.name}
                       themeId={themeId}
                       fontSize={fontSize}
-                      isFocused={focusedPane === 'secondary'}
-                      showPaneHeader={true}
-                      paneLabel="Right"
-                      onFocusPane={() => setFocusedPane('secondary')}
+                      isFocused={!splitMode || focusedPane === 'primary'}
+                      showPaneHeader={splitMode}
+                      paneLabel={splitDirection === 'vertical' ? 'Top' : 'Left'}
+                      splitDirection={splitDirection}
+                      onFocusPane={() => setFocusedPane('primary')}
                       onStatusChange={handlePaneStatusChange}
                       onSessionUpdate={handleSessionUpdate}
                       onSessionExit={handleSessionExit}
                       onUnauthorized={handleUnauthorized}
-                      onClosePane={() => {
-                        setSplitMode(false);
-                        setFocusedPane('primary');
-                      }}
+                      onToggleSplitDirection={handleToggleSplitDirection}
+                      onDragSessionStart={handleDragSessionStart}
+                      onDragSessionEnd={handleDragSessionEnd}
+                      onClosePane={
+                        splitMode && secondarySession
+                          ? () => {
+                              setPrimarySessionId(secondarySession.id);
+                              setSecondarySessionId(null);
+                              setSplitMode(false);
+                              setFocusedPane('primary');
+                            }
+                          : undefined
+                      }
                     />
+                  </div>
+
+                  {/* Draggable Terminal Split Divider */}
+                  {splitMode && secondarySession && (
+                    <div
+                      role="separator"
+                      tabIndex={0}
+                      aria-orientation={splitDirection === 'horizontal' ? 'vertical' : 'horizontal'}
+                      aria-label="Resize split terminal panes"
+                      aria-valuenow={Math.round(terminalSplitRatio)}
+                      aria-valuemin={20}
+                      aria-valuemax={80}
+                      data-testid="terminal-split-divider"
+                      title="Drag to resize • Double-click to reset 50/50"
+                      onPointerDown={handleTerminalSplitPointerDown}
+                      onDoubleClick={handleResetTerminalSplitRatio}
+                      onKeyDown={handleTerminalSplitDividerKeyDown}
+                      className={`group shrink-0 select-none touch-none flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#0080ff] ${
+                        splitDirection === 'horizontal'
+                          ? 'w-1.5 cursor-col-resize border-x border-[#1e2c45]'
+                          : 'h-1.5 cursor-row-resize border-y border-[#1e2c45]'
+                      } ${
+                        isDraggingTerminalSplit
+                          ? 'bg-[#0069ff]/45 border-[#0080ff]'
+                          : 'bg-[#121824] hover:bg-[#0069ff]/30'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`rounded-full transition-colors ${
+                          splitDirection === 'horizontal' ? 'w-0.5 h-8' : 'h-0.5 w-8'
+                        } ${
+                          isDraggingTerminalSplit
+                            ? 'bg-[#60a5fa]'
+                            : 'bg-[#334155] group-hover:bg-[#60a5fa]'
+                        }`}
+                      />
+                    </div>
+                  )}
+
+                  {/* Secondary (Right / Bottom) Terminal Pane when Split Mode is active */}
+                  {splitMode && secondarySession && (
+                    <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+                      <TerminalPane
+                        key={`split-${secondarySession.id}`}
+                        ref={secondaryPaneRef}
+                        sessionId={secondarySession.id}
+                        sessionName={secondarySession.name}
+                        themeId={themeId}
+                        fontSize={fontSize}
+                        isFocused={focusedPane === 'secondary'}
+                        showPaneHeader={true}
+                        paneLabel={splitDirection === 'vertical' ? 'Bottom' : 'Right'}
+                        splitDirection={splitDirection}
+                        onFocusPane={() => setFocusedPane('secondary')}
+                        onStatusChange={handlePaneStatusChange}
+                        onSessionUpdate={handleSessionUpdate}
+                        onSessionExit={handleSessionExit}
+                        onUnauthorized={handleUnauthorized}
+                        onToggleSplitDirection={handleToggleSplitDirection}
+                        onDragSessionStart={handleDragSessionStart}
+                        onDragSessionEnd={handleDragSessionEnd}
+                        onClosePane={() => {
+                          setSplitMode(false);
+                          setFocusedPane('primary');
+                        }}
+                      />
+                    </div>
                   )}
                 </div>
+              )}
+
+              {/* Drag-and-Drop Terminal Split Capture & Preview Overlay */}
+              {draggingSessionId && primarySession && (
+                <TerminalDropOverlay
+                  draggingSessionId={draggingSessionId}
+                  draggingSessionName={
+                    sessions.find((s) => s.id === draggingSessionId)?.name
+                  }
+                  primarySessionId={primarySessionId}
+                  secondarySessionId={secondarySessionId}
+                  splitMode={splitMode && Boolean(secondarySession)}
+                  splitDirection={splitDirection}
+                  terminalSplitRatio={terminalSplitRatio}
+                  onDropSession={handleDropSessionOnTerminal}
+                  onDragEndCleanup={handleDragSessionEnd}
+                />
               )}
             </div>
 

@@ -31,6 +31,7 @@ interface SidebarProps {
   primarySessionId: string | null;
   secondarySessionId: string | null;
   splitMode: boolean;
+  splitDirection?: 'horizontal' | 'vertical';
   activeSessionId: string | null;
   fontSize: number;
   themeId: TerminalThemeId;
@@ -41,6 +42,8 @@ interface SidebarProps {
   onRenameSession: (id: string, name: string) => Promise<void>;
   onRequestDeleteSession: (session: SessionInfo) => void;
   onReorderSessions: (draggedId: string, targetId: string, position: 'before' | 'after') => void;
+  onDragSessionStart?: (id: string) => void;
+  onDragSessionEnd?: () => void;
   onFontSizeChange: (delta: number) => void;
   onThemeChange: (themeId: TerminalThemeId) => void;
   onDownloadTranscript: () => void;
@@ -63,6 +66,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   primarySessionId,
   secondarySessionId,
   splitMode,
+  splitDirection = 'horizontal',
   activeSessionId,
   fontSize,
   themeId,
@@ -73,6 +77,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRenameSession,
   onRequestDeleteSession,
   onReorderSessions,
+  onDragSessionStart,
+  onDragSessionEnd,
   onFontSizeChange,
   onThemeChange,
   onDownloadTranscript,
@@ -94,6 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     draggedIdRef.current = null;
     setDraggedSessionId(null);
     setDropIndicator(null);
+    onDragSessionEnd?.();
   };
 
   const readDraggedId = (e: React.DragEvent): string =>
@@ -390,6 +397,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             }
                             draggedIdRef.current = session.id;
                             setDraggedSessionId(session.id);
+                            onDragSessionStart?.(session.id);
                             e.dataTransfer.effectAllowed = 'move';
                             try {
                               e.dataTransfer.setData('application/x-web-terminal-session', session.id);
@@ -593,12 +601,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             )}
                             {isPrimary && splitMode && (
                               <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-white/20 text-white">
-                                Left
+                                {splitDirection === 'vertical' ? 'Top' : 'Left'}
                               </span>
                             )}
                             {isSecondary && splitMode && (
                               <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-[#0080ff]/40 text-blue-100">
-                                Right
+                                {splitDirection === 'vertical' ? 'Bottom' : 'Right'}
                               </span>
                             )}
                           </div>

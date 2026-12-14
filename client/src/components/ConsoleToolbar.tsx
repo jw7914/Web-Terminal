@@ -33,6 +33,7 @@ interface ConsoleToolbarProps {
   primarySessionId: string | null;
   secondarySessionId: string | null;
   splitMode: boolean;
+  splitDirection?: 'horizontal' | 'vertical';
   focusedPane: 'primary' | 'secondary';
   activePaneStatus: PaneStatus | null;
   isFullscreen: boolean;
@@ -40,6 +41,8 @@ interface ConsoleToolbarProps {
   onQuickCreateSession: () => void;
   onRequestDeleteSession: (session: SessionInfo) => void;
   onReorderSessions: (draggedId: string, targetId: string, position: 'before' | 'after') => void;
+  onDragSessionStart?: (id: string) => void;
+  onDragSessionEnd?: () => void;
   onToggleSplitMode: () => void;
   onToggleSearch: () => void;
   onSendControlKey: (sequence: string) => void;
@@ -71,6 +74,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   primarySessionId,
   secondarySessionId,
   splitMode,
+  splitDirection = 'horizontal',
   focusedPane,
   activePaneStatus,
   isFullscreen,
@@ -78,6 +82,8 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   onQuickCreateSession,
   onRequestDeleteSession,
   onReorderSessions,
+  onDragSessionStart,
+  onDragSessionEnd,
   onToggleSplitMode,
   onToggleSearch,
   onSendControlKey,
@@ -101,6 +107,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
     draggedIdRef.current = null;
     setDraggedSessionId(null);
     setDropIndicator(null);
+    onDragSessionEnd?.();
   };
 
   const readDraggedId = (e: React.DragEvent): string =>
@@ -194,6 +201,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 onDragStart={(e) => {
                   draggedIdRef.current = session.id;
                   setDraggedSessionId(session.id);
+                  onDragSessionStart?.(session.id);
                   e.dataTransfer.effectAllowed = 'move';
                   try {
                     e.dataTransfer.setData('application/x-web-terminal-session', session.id);
@@ -272,12 +280,12 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 <span className="truncate">{session.name}</span>
                 {splitMode && isPrimary && (
                   <span className="text-[9px] font-bold uppercase px-1 rounded bg-[#0069ff]/25 text-[#60a5fa]">
-                    L
+                    {splitDirection === 'vertical' ? 'T' : 'L'}
                   </span>
                 )}
                 {splitMode && isSecondary && (
                   <span className="text-[9px] font-bold uppercase px-1 rounded bg-[#0069ff]/25 text-[#60a5fa]">
-                    R
+                    {splitDirection === 'vertical' ? 'B' : 'R'}
                   </span>
                 )}
                 <button
@@ -375,9 +383,23 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           {splitMode && (
             <span
               className="hidden lg:inline-block text-[10px] font-semibold text-[#60a5fa] bg-[#0069ff]/20 px-1.5 py-0.5 rounded border border-[#0069ff]/35"
-              title={`Active pane: ${focusedPane === 'primary' ? 'Left' : 'Right'}`}
+              title={`Active pane: ${
+                splitDirection === 'vertical'
+                  ? focusedPane === 'primary'
+                    ? 'Top'
+                    : 'Bottom'
+                  : focusedPane === 'primary'
+                    ? 'Left'
+                    : 'Right'
+              }`}
             >
-              {focusedPane === 'primary' ? 'L' : 'R'}
+              {splitDirection === 'vertical'
+                ? focusedPane === 'primary'
+                  ? 'T'
+                  : 'B'
+                : focusedPane === 'primary'
+                  ? 'L'
+                  : 'R'}
             </span>
           )}
         </div>

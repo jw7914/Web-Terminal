@@ -18,6 +18,9 @@ import {
   X,
   RefreshCw,
   AlertCircle,
+  GripVertical,
+  Columns2,
+  Rows2,
 } from 'lucide-react';
 import { api } from '../api';
 import { TERMINAL_THEMES } from '../themes';
@@ -53,11 +56,15 @@ interface TerminalPaneProps {
   isFocused: boolean;
   showPaneHeader: boolean;
   paneLabel?: string;
+  splitDirection?: 'horizontal' | 'vertical';
   onFocusPane: () => void;
   onStatusChange: (sessionId: string, status: PaneStatus) => void;
   onSessionUpdate?: (session: SessionInfo) => void;
   onSessionExit?: (sessionId: string, exitCode: number | null) => void;
   onClosePane?: () => void;
+  onToggleSplitDirection?: () => void;
+  onDragSessionStart?: (sessionId: string) => void;
+  onDragSessionEnd?: () => void;
   onUnauthorized?: () => void;
 }
 
@@ -71,11 +78,15 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       isFocused,
       showPaneHeader,
       paneLabel,
+      splitDirection = 'horizontal',
       onFocusPane,
       onStatusChange,
       onSessionUpdate,
       onSessionExit,
       onClosePane,
+      onToggleSplitDirection,
+      onDragSessionStart,
+      onDragSessionEnd,
       onUnauthorized,
     },
     ref
@@ -627,10 +638,29 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         }`}
         style={{ backgroundColor: theme.viewportBg }}
       >
-        {/* Split-view mini pane header */}
+        {/* Split-view mini pane header (draggable to swap or change split orientation) */}
         {showPaneHeader && (
-          <div className="shrink-0 flex items-center justify-between px-3 py-1.5 text-[11px] font-medium bg-[#1e242c] border-b border-[#2d3540] text-[#e2e8f0]">
-            <div className="flex items-center gap-2 min-w-0">
+          <div
+            draggable
+            data-testid={`pane-header-${sessionId}`}
+            title="Drag to swap panes or change split orientation"
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = 'move';
+              try {
+                e.dataTransfer.setData('application/x-web-terminal-session', sessionId);
+                e.dataTransfer.setData('text/plain', sessionId);
+              } catch {
+                // ignore
+              }
+              onDragSessionStart?.(sessionId);
+            }}
+            onDragEnd={() => {
+              onDragSessionEnd?.();
+            }}
+            className="shrink-0 flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium bg-[#1e242c] border-b border-[#2d3540] text-[#e2e8f0] select-none cursor-grab active:cursor-grabbing"
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <GripVertical className="w-3.5 h-3.5 text-[#64748b] shrink-0" />
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
                   localState === 'connected'
@@ -653,19 +683,60 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               )}
               <span className="truncate font-mono text-[#e2e8f0]">{sessionName}</span>
             </div>
-            {onClosePane && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClosePane();
-                }}
-                title="Close split pane"
-                className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <div className="flex items-center gap-0.5 shrink-0">
+              {onToggleSplitDirection && (
+                <button
+                  type="button"
+                  draggable={false}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleSplitDirection();
+                  }}
+                  data-testid="toggle-split-direction-btn"
+                  title={
+                    splitDirection === 'horizontal'
+                      ? 'Switch to top/bottom vertical split'
+                      : 'Switch to left/right horizontal split'
+                  }
+                  aria-label={
+                    splitDirection === 'horizontal'
+                      ? 'Switch to vertical split'
+                      : 'Switch to horizontal split'
+                  }
+                  className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#60a5fa] transition-colors"
+                >
+                  {splitDirection === 'horizontal' ? (
+                    <Rows2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Columns2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+              {onClosePane && (
+                <button
+                  type="button"
+                  draggable={false}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClosePane();
+                  }}
+                  title="Close split pane"
+                  className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         )}
 
