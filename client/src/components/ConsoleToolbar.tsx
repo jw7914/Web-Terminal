@@ -19,15 +19,11 @@ import {
   GitCompareArrows,
   PanelRight,
 } from 'lucide-react';
-import type { PaneStatus, ServicesResponse, SessionInfo, WorkspaceView } from '../types';
-import { ServiceSwitcher } from './ServiceSwitcher';
+import type { PaneStatus, SessionInfo, WorkspaceView } from '../types';
 
 interface ConsoleToolbarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  services?: ServicesResponse | null;
-  servicesLoading?: boolean;
-  onRefreshServices?: (force?: boolean) => void;
   activeView: WorkspaceView;
   explorerSplit: boolean;
   explorerTab: 'files' | 'diffs';
@@ -69,9 +65,6 @@ const CONTROL_KEYS = [
 export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   sidebarOpen,
   onToggleSidebar,
-  services = null,
-  servicesLoading = false,
-  onRefreshServices,
   activeView,
   explorerSplit,
   explorerTab,
@@ -148,7 +141,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
       data-testid="top-bar"
       className="h-10 shrink-0 bg-[#1b2028] border-b border-[#2d3540] px-2 flex items-center justify-between gap-2 select-none"
     >
-      {/* Left: Sidebar toggle + Service Switcher + Session Tabs */}
+      {/* Left: Sidebar toggle + Session Tabs */}
       <div className="flex items-center gap-1 min-w-0 flex-1 h-full">
         <button
           type="button"
@@ -172,12 +165,6 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
             <PanelLeftOpen className="w-4 h-4" />
           )}
         </button>
-
-        <ServiceSwitcher
-          services={services}
-          loading={servicesLoading}
-          onRefresh={(force) => onRefreshServices?.(force)}
-        />
 
         <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
 

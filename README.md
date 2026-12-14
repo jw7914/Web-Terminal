@@ -6,8 +6,8 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 
 - **Real Interactive Shells (`node-pty`)** — Full Linux PTY sessions over WebSockets with automatic terminal resize, 30-second keepalive heartbeats, and clean reconnect handling.
 - **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar (`Alt+B` or `Ctrl+Shift+B`) showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
-- **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, optional Flame UI Quick Service Switcher, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
-- **Quick Service Switcher (Flame UI)** — Optional 9-dot app launcher in the top bar wired to a Flame UI instance (`FLAME_API_URL`), showing pinned homelab services with live online/degraded/offline health dots, latency tooltips, instant search, keyboard navigation, and a direct link to the Flame dashboard.
+- **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
+- **Quick Service Switcher (Flame UI)** — Optional collapsible **Services** card in the left telemetry sidebar wired to a Flame UI instance (`FLAME_API_URL`), showing pinned homelab services with live online/degraded/offline health dots, latency tooltips, `Current` host badge, automatic background refresh, and a direct link to the Flame dashboard.
 - **Drag-and-Drop Terminal Split Views** — Drag any session tab, sidebar item, or split pane header over the terminal workspace to split **Left**, **Right**, **Top**, or **Bottom**, **Swap Panes**, toggle horizontal/vertical orientation, and resize panes (`20%–80%`, double-click divider to reset `50/50`).
 - **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, syntax-highlighted inline code editing with pre-save format verification, syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS), pre-save diff preview, and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
 - **Resizable Terminal + Files/Diffs Split Pane** — Keep a live interactive shell on the left and the Files or Diffs explorer on the right with a draggable divider (`25%–75%`) and instant one-click expand/close.
@@ -29,9 +29,9 @@ The main **Terminal** workspace pairs live `xterm.js` shells with a collapsible 
 
 ### 2. Quick Service Switcher (Flame UI)
 
-When `FLAME_API_URL` is configured, a compact 9-dot app launcher appears in the top-left navbar next to the sidebar toggle. Click it to view your pinned Flame UI homelab apps with live `online`/`degraded`/`offline` status dots, latency tooltips, instant search filtering, keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), a **Current** badge on the active host, and a direct link to the Flame dashboard.
+When `FLAME_API_URL` is configured, a collapsible **Services** card appears directly inside the left telemetry sidebar below Active Sessions. It lists your pinned Flame UI homelab apps with live `online`/`degraded`/`offline` status dots, latency tooltips, a **Current** badge on the active host, manual & automatic background refresh, and an external link icon to open the Flame dashboard.
 
-![Quick Service Switcher popover showing homelab services and live health](./docs/screenshots/service-switcher.png)
+![Telemetry sidebar with inline Flame Services card and live health indicators](./docs/screenshots/service-switcher.png)
 
 ### 3. Drag-and-Drop Terminal Split Views
 
@@ -284,8 +284,8 @@ To keep a host-level installation running automatically in the background across
 | `TERMINAL_GUI_TOKEN` | *(disabled)* | Optional shared auth token accepted via `Authorization: Bearer <token>` or `?token=<token>` for scripts/automation |
 | `MONGODB_URI` | `mongodb://127.0.0.1:27017` | MongoDB connection URI for persistent terminal sessions (`false`/`none` to disable and use in-memory only) |
 | `MONGODB_DB` | `web_terminal` | MongoDB database name used to store persisted terminal sessions (`sessions` collection) |
-| `FLAME_API_URL` | *(disabled)* | Optional Flame UI base URL (e.g. `http://127.0.0.1:5005`) to enable the top-bar Quick Service Switcher |
-| `FLAME_DASHBOARD_URL` | *(unset)* | Optional public Flame UI URL (e.g. `https://start.example.com`) linked in the Quick Service Switcher footer |
+| `FLAME_API_URL` | *(disabled)* | Optional Flame UI base URL (e.g. `http://127.0.0.1:5005`) to enable the sidebar Services card |
+| `FLAME_DASHBOARD_URL` | *(unset)* | Optional public Flame UI URL (e.g. `https://start.example.com`) linked in the sidebar Services card header |
 | `SHELL` | System `$SHELL` (fallback `/bin/bash`, `/bin/sh`) | Default shell executable spawned for new PTY sessions |
 
 ## Security Note

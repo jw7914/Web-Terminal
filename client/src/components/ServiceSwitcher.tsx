@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   LayoutGrid,
   RefreshCw,
   Search,
   X,
   ExternalLink,
+  ChevronDown,
+  ChevronRight,
   Home,
   Server,
   Sliders,
@@ -26,8 +28,6 @@ interface ServiceSwitcherProps {
   loading: boolean;
   onRefresh: (force?: boolean) => void;
 }
-
-const STALE_AFTER_MS = 30_000;
 
 function parseSafeHttpUrl(rawUrl: string | null | undefined): URL | null {
   if (!rawUrl) return null;
@@ -54,7 +54,7 @@ function isCurrentHost(rawUrl: string): boolean {
   return parsed.host.toLowerCase() === window.location.host.toLowerCase();
 }
 
-function renderServiceIcon(iconName: string, className = 'w-4 h-4 shrink-0'): React.ReactNode {
+function renderServiceIcon(iconName: string, className = 'w-3.5 h-3.5 shrink-0'): React.ReactNode {
   const key = (iconName || '').trim().toLowerCase();
   switch (key) {
     case 'home':
@@ -111,14 +111,8 @@ export const ServiceSwitcher: React.FC<ServiceSwitcherProps> = ({
   loading,
   onRefresh,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [query, setQuery] = useState('');
-  const [activeIndex, setActiveIndex] = useState(0);
-
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const itemRefs = useRef<Array<HTMLElement | null>>([]);
 
   const validApps = useMemo(() => {
     return (services?.apps ?? []).filter((app) => parseSafeHttpUrl(app.url) !== null);
@@ -147,179 +141,97 @@ export const ServiceSwitcher: React.FC<ServiceSwitcherProps> = ({
     [services?.dashboardUrl]
   );
 
-  // Close on click outside or Escape
-  useEffect(() => {
-    if (!open) return;
-    const handleMouseDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', handleMouseDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
-
-  // Auto-focus search & refresh stale data when opening
-  useEffect(() => {
-    if (!open) return;
-    setQuery('');
-    setActiveIndex(0);
-    window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
-
-    if (!services) return;
-    const fetchedMs = services.fetchedAt ? Date.parse(services.fetchedAt) : Number.NaN;
-    const isStale =
-      !services.reachable || !Number.isFinite(fetchedMs) || Date.now() - fetchedMs > STALE_AFTER_MS;
-    if (isStale && !loading) {
-      onRefresh(true);
-    }
-    // Only trigger on open transition
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  // Keep activeIndex in bounds when filtering
-  useEffect(() => {
-    if (activeIndex >= filteredApps.length) {
-      setActiveIndex(filteredApps.length > 0 ? filteredApps.length - 1 : 0);
-    }
-  }, [filteredApps.length, activeIndex]);
-
   // Only render when Flame service discovery is enabled on the backend
   if (!services?.enabled) {
     return null;
   }
 
-  const activateApp = (app: ServiceAppItem) => {
-    if (isCurrentHost(app.url)) {
-      setOpen(false);
-      return;
-    }
-    const parsed = parseSafeHttpUrl(app.url);
-    if (parsed) {
-      window.open(parsed.href, '_blank', 'noopener,noreferrer');
-    }
-    setOpen(false);
-  };
-
-  const handleMenuKeyDown = (e: React.KeyboardEvent) => {
-    if (filteredApps.length === 0) return;
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      const next = (activeIndex + 1) % filteredApps.length;
-      setActiveIndex(next);
-      itemRefs.current[next]?.scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const prev = (activeIndex - 1 + filteredApps.length) % filteredApps.length;
-      setActiveIndex(prev);
-      itemRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'Enter') {
-      const target = filteredApps[activeIndex];
-      if (target) {
-        e.preventDefault();
-        activateApp(target);
-      }
-    }
-  };
-
   return (
-    <div className="relative shrink-0" ref={containerRef}>
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        data-testid="service-switcher-btn"
-        title="Switch homelab service"
-        aria-label="Switch homelab service"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className={`p-1.5 rounded-md transition-colors shrink-0 ${
-          open
-            ? 'bg-[#0069ff]/25 text-[#60a5fa] border border-[#0080ff]/45'
-            : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] border border-transparent'
-        }`}
-      >
-        <LayoutGrid className="w-4 h-4" />
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          aria-label="Homelab services"
-          data-testid="service-switcher-menu"
-          onKeyDown={handleMenuKeyDown}
-          className="absolute left-0 mt-1.5 w-80 max-w-[calc(100vw-1rem)] rounded-xl bg-[#161c26] border border-[#2d3540] shadow-2xl shadow-black/60 overflow-hidden z-40"
+    <section
+      data-testid="sidebar-services"
+      className="rounded-lg bg-[#02143a] border border-white/10 overflow-hidden"
+    >
+      {/* Card Header */}
+      <div className="px-2.5 py-2 flex items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          data-testid="sidebar-services-toggle"
+          aria-expanded={expanded}
+          className="flex items-center gap-1.5 min-w-0 flex-1 text-left group"
         >
-          {/* Header */}
-          <div className="px-3 py-2 bg-[#1b2028] border-b border-[#2d3540] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-[12.5px] font-semibold text-[#f1f5f9]">Services</span>
-              {services.reachable && validApps.length > 0 && (
-                <span
-                  data-testid="service-switcher-online-count"
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-medium bg-[#15cd72]/15 text-[#4ade80] border border-[#15cd72]/30"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#15cd72]" />
-                  {onlineCount}/{validApps.length} online
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onRefresh(true)}
-              disabled={loading}
-              data-testid="service-switcher-refresh"
-              title="Refresh services status"
-              aria-label="Refresh services status"
-              className="p-1 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] disabled:opacity-50 transition-colors"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#3b9eff]' : ''}`} />
-            </button>
-          </div>
-
-          {/* Search / Filter Input */}
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-white shrink-0 transition-colors" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-white shrink-0 transition-colors" />
+          )}
+          <LayoutGrid className="w-3.5 h-3.5 text-[#3b9eff] shrink-0" />
+          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-200 truncate">
+            Services
+          </span>
           {services.reachable && validApps.length > 0 && (
-            <div className="p-2 border-b border-[#242c38] bg-[#131822]">
+            <span
+              data-testid="service-switcher-online-count"
+              className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[9.5px] font-mono font-medium bg-[#15cd72]/15 text-[#4ade80] border border-[#15cd72]/30 shrink-0"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#15cd72]" />
+              {onlineCount}/{validApps.length}
+            </span>
+          )}
+        </button>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onRefresh(true)}
+            disabled={loading}
+            data-testid="service-switcher-refresh"
+            title="Refresh services status"
+            aria-label="Refresh services status"
+            className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-45 transition-colors"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin text-[#3b9eff]' : ''}`} />
+          </button>
+
+          {safeDashboardUrl && (
+            <a
+              href={safeDashboardUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="service-switcher-dashboard-link"
+              title="Open Flame Dashboard"
+              aria-label="Open Flame Dashboard"
+              className="p-1 rounded text-slate-400 hover:text-[#60a5fa] hover:bg-white/10 transition-colors"
+            >
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* Collapsible Body */}
+      {expanded && (
+        <div className="border-t border-white/10 px-1.5 py-1.5 space-y-1.5">
+          {/* Optional Compact Filter when > 8 services */}
+          {services.reachable && validApps.length > 8 && (
+            <div className="px-1">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#64748b] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
-                  ref={searchInputRef}
                   type="text"
                   value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setActiveIndex(0);
-                  }}
+                  onChange={(e) => setQuery(e.target.value)}
                   placeholder="Filter services..."
                   data-testid="service-switcher-search"
                   aria-label="Filter homelab services"
-                  className="w-full pl-8 pr-6 py-1.5 rounded-md bg-[#0b1017] border border-[#262e3a] focus:border-[#0080ff] focus:outline-none text-[12px] text-[#e2e8f0] placeholder:text-[#64748b] transition-colors"
+                  className="w-full pl-6 pr-6 py-1 rounded bg-[#031b4e] border border-white/10 focus:border-[#0080ff] focus:outline-none text-[11px] text-white placeholder:text-slate-400 transition-colors"
                 />
                 {query && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setQuery('');
-                      setActiveIndex(0);
-                      searchInputRef.current?.focus();
-                    }}
-                    aria-label="Clear search"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[#64748b] hover:text-[#e2e8f0]"
+                    onClick={() => setQuery('')}
+                    aria-label="Clear filter"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -328,161 +240,118 @@ export const ServiceSwitcher: React.FC<ServiceSwitcherProps> = ({
             </div>
           )}
 
-          {/* Service List or Unreachable / Empty State */}
-          <div className="max-h-80 overflow-y-auto dark-scroll p-1.5">
-            {!services.reachable ? (
-              <div
-                data-testid="service-switcher-unreachable"
-                className="px-3 py-5 text-center space-y-2.5"
-              >
-                <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
-                  <AlertCircle className="w-4 h-4" />
-                </div>
-                <div>
-                  <p className="text-[12.5px] font-medium text-[#f1f5f9]">Flame UI unreachable</p>
-                  {services.error && (
-                    <p className="text-[11px] text-[#94a3b8] mt-0.5 break-words line-clamp-2">
-                      {services.error}
-                    </p>
-                  )}
-                </div>
+          {!services.reachable ? (
+            <div
+              data-testid="service-switcher-unreachable"
+              className="px-2 py-3 text-center space-y-2"
+            >
+              <div className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-amber-300">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>Flame UI unreachable</span>
+              </div>
+              {services.error && (
+                <p className="text-[10px] text-slate-400 break-words line-clamp-2">
+                  {services.error}
+                </p>
+              )}
+              <div>
                 <button
                   type="button"
                   onClick={() => onRefresh(true)}
                   disabled={loading}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[11.5px] font-semibold transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0069ff] hover:bg-[#0080ff] text-white text-[11px] font-semibold transition-colors disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                   Retry
                 </button>
               </div>
-            ) : validApps.length === 0 ? (
-              <div className="px-3 py-6 text-center text-[12px] text-[#64748b]">
-                No services configured in Flame.
-              </div>
-            ) : filteredApps.length === 0 ? (
-              <div className="px-3 py-6 text-center text-[12px] text-[#64748b]">
-                No services match &ldquo;{query}&rdquo;.
-              </div>
-            ) : (
-              <ul className="space-y-0.5">
-                {filteredApps.map((app, idx) => {
-                  const isCurrent = isCurrentHost(app.url);
-                  const isHighlighted = idx === activeIndex;
-                  const subtitle = app.description?.trim() || getHostnameLabel(app.url);
-                  const statusTitle = getStatusTooltip(app);
-
-                  const itemClasses = `group w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left transition-colors border ${
-                    isHighlighted
-                      ? 'bg-[#222a38] border-[#0080ff]/45 text-[#f8fafc]'
-                      : 'border-transparent text-[#cbd5e1] hover:bg-[#1e2634] hover:text-[#f8fafc]'
-                  }`;
-
-                  const innerContent = (
-                    <>
-                      <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
-                          isCurrent
-                            ? 'bg-[#0069ff]/20 border-[#0080ff]/45 text-[#60a5fa]'
-                            : 'bg-[#0f1520] border-[#262e3a] text-[#3b9eff] group-hover:border-[#38465b]'
-                        }`}
-                      >
-                        {renderServiceIcon(app.icon, 'w-4 h-4')}
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[12.5px] font-medium text-[#f1f5f9] truncate">
-                            {app.name}
-                          </span>
-                          {isCurrent && (
-                            <span
-                              data-testid="service-switcher-current-badge"
-                              className="px-1.5 py-0 rounded-full text-[9.5px] font-semibold bg-[#0069ff]/25 text-[#93c5fd] border border-[#0080ff]/40 shrink-0"
-                            >
-                              Current
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className="text-[11px] text-[#94a3b8] truncate mt-0.5"
-                          title={subtitle}
-                        >
-                          {subtitle}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          title={statusTitle}
-                          aria-label={statusTitle}
-                          className={`w-2 h-2 rounded-full ${getStatusDotClass(app.status)}`}
-                        />
-                        {!isCurrent && (
-                          <ExternalLink className="w-3.5 h-3.5 text-[#64748b] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity" />
-                        )}
-                      </div>
-                    </>
-                  );
-
-                  return (
-                    <li key={app.id}>
-                      {isCurrent ? (
-                        <button
-                          ref={(el) => {
-                            itemRefs.current[idx] = el;
-                          }}
-                          type="button"
-                          role="menuitem"
-                          onMouseEnter={() => setActiveIndex(idx)}
-                          onClick={() => setOpen(false)}
-                          data-testid={`service-item-${app.id}`}
-                          className={itemClasses}
-                        >
-                          {innerContent}
-                        </button>
-                      ) : (
-                        <a
-                          ref={(el) => {
-                            itemRefs.current[idx] = el;
-                          }}
-                          href={app.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          role="menuitem"
-                          onMouseEnter={() => setActiveIndex(idx)}
-                          onClick={() => setOpen(false)}
-                          data-testid={`service-item-${app.id}`}
-                          className={itemClasses}
-                        >
-                          {innerContent}
-                        </a>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-
-          {/* Footer: Open Flame Dashboard */}
-          {safeDashboardUrl && (
-            <div className="px-2.5 py-2 bg-[#131822] border-t border-[#242c38]">
-              <a
-                href={safeDashboardUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => setOpen(false)}
-                data-testid="service-switcher-dashboard-link"
-                className="w-full px-2.5 py-1.5 rounded-md flex items-center justify-between text-[11.5px] font-medium text-[#93c5fd] hover:text-white bg-[#1a2230] hover:bg-[#0069ff]/25 border border-[#263142] hover:border-[#0080ff]/45 transition-colors"
-              >
-                <span>Open Flame Dashboard</span>
-                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-              </a>
             </div>
+          ) : validApps.length === 0 ? (
+            <div className="px-2 py-3 text-center text-[11px] text-slate-400">
+              No services configured in Flame.
+            </div>
+          ) : filteredApps.length === 0 ? (
+            <div className="px-2 py-3 text-center text-[11px] text-slate-400">
+              No services match &ldquo;{query}&rdquo;.
+            </div>
+          ) : (
+            <ul className="space-y-0.5">
+              {filteredApps.map((app) => {
+                const isCurrent = isCurrentHost(app.url);
+                const hostLabel = getHostnameLabel(app.url);
+                const tooltip = app.description?.trim()
+                  ? `${app.name} — ${app.description.trim()} (${hostLabel})`
+                  : `${app.name} (${hostLabel})`;
+                const statusTitle = getStatusTooltip(app);
+
+                const rowContent = (
+                  <>
+                    <span
+                      className={`shrink-0 ${
+                        isCurrent
+                          ? 'text-[#60a5fa]'
+                          : 'text-[#3b9eff] group-hover:text-[#60a5fa]'
+                      }`}
+                    >
+                      {renderServiceIcon(app.icon, 'w-3.5 h-3.5')}
+                    </span>
+
+                    <span className="text-[12px] font-medium truncate flex-1 min-w-0">
+                      {app.name}
+                    </span>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isCurrent && (
+                        <span
+                          data-testid="service-switcher-current-badge"
+                          className="px-1.5 py-0 rounded-full text-[9px] font-semibold bg-[#0069ff]/30 text-blue-200 border border-[#0080ff]/45"
+                        >
+                          Current
+                        </span>
+                      )}
+                      <span
+                        title={statusTitle}
+                        aria-label={statusTitle}
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusDotClass(
+                          app.status
+                        )}`}
+                      />
+                      {!isCurrent && (
+                        <ExternalLink className="w-3 h-3 text-slate-400 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity" />
+                      )}
+                    </div>
+                  </>
+                );
+
+                return (
+                  <li key={app.id}>
+                    {isCurrent ? (
+                      <div
+                        data-testid={`service-item-${app.id}`}
+                        title={tooltip}
+                        className="group w-full px-2 py-1.5 rounded-md flex items-center gap-2 bg-[#0069ff]/15 border border-[#0080ff]/35 text-white"
+                      >
+                        {rowContent}
+                      </div>
+                    ) : (
+                      <a
+                        href={app.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid={`service-item-${app.id}`}
+                        title={tooltip}
+                        className="group w-full px-2 py-1.5 rounded-md flex items-center gap-2 border border-transparent text-slate-200 hover:bg-white/[0.08] hover:text-white transition-colors"
+                      >
+                        {rowContent}
+                      </a>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 };

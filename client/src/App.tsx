@@ -242,6 +242,10 @@ export const App: React.FC = () => {
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const terminalDragFitRafRef = useRef<number | null>(null);
   const terminalDragCleanupRef = useRef<(() => void) | null>(null);
+  const servicesRef = useRef<ServicesResponse | null>(services);
+  servicesRef.current = services;
+  const servicesLoadingRef = useRef<boolean>(servicesLoading);
+  servicesLoadingRef.current = servicesLoading;
   const bootstrappedRef = useRef(false);
   const isAuthorizedRef = useRef(false);
   const handlingUnauthorizedRef = useRef(false);
@@ -466,16 +470,32 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [isAuthorized, fetchSystem]);
 
-  // Poll sessions every 8 seconds when authorized
+  // Poll sessions every 8 seconds when authorized (also auto-recovers Flame services if initial fetch failed)
   useEffect(() => {
     if (!isAuthorized) return;
     const sessTimer = window.setInterval(() => {
       void fetchSessions();
+      if (servicesRef.current === null && !servicesLoadingRef.current) {
+        void fetchServices(false);
+      }
     }, 8000);
     return () => {
       window.clearInterval(sessTimer);
     };
-  }, [isAuthorized, fetchSessions]);
+  }, [isAuthorized, fetchSessions, fetchServices]);
+
+  // Periodically refresh Flame services every 60 seconds when enabled so live status dots stay fresh
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const svcTimer = window.setInterval(() => {
+      if (servicesRef.current?.enabled && !servicesLoadingRef.current) {
+        void fetchServices(false);
+      }
+    }, 60000);
+    return () => {
+      window.clearInterval(svcTimer);
+    };
+  }, [isAuthorized, fetchServices]);
 
   // Sync browser fullscreen events
   useEffect(() => {
@@ -1304,6 +1324,9 @@ export const App: React.FC = () => {
         open={sidebarOpen}
         onCloseMobile={() => handleSetSidebarOpen(false)}
         system={system}
+        services={services}
+        servicesLoading={servicesLoading}
+        onRefreshServices={(force) => void fetchServices(Boolean(force))}
         sessions={orderedSessions}
         primarySessionId={primarySessionId}
         secondarySessionId={secondarySessionId}
@@ -1341,9 +1364,6 @@ export const App: React.FC = () => {
           <ConsoleToolbar
             sidebarOpen={sidebarOpen}
             onToggleSidebar={handleToggleSidebar}
-            services={services}
-            servicesLoading={servicesLoading}
-            onRefreshServices={(force) => void fetchServices(Boolean(force))}
             activeView={activeView}
             explorerSplit={explorerSplit}
             explorerTab={activeExplorerTab}

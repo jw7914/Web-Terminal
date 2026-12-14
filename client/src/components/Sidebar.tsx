@@ -20,13 +20,17 @@ import {
   LogOut,
 } from 'lucide-react';
 import { TERMINAL_THEME_LIST } from '../themes';
-import type { SessionInfo, SystemInfo, TerminalThemeId } from '../types';
+import type { ServicesResponse, SessionInfo, SystemInfo, TerminalThemeId } from '../types';
 import { basename, formatBytes, formatUptime } from '../utils/format';
+import { ServiceSwitcher } from './ServiceSwitcher';
 
 interface SidebarProps {
   open: boolean;
   onCloseMobile: () => void;
   system: SystemInfo | null;
+  services?: ServicesResponse | null;
+  servicesLoading?: boolean;
+  onRefreshServices?: (force?: boolean) => void;
   sessions: SessionInfo[];
   primarySessionId: string | null;
   secondarySessionId: string | null;
@@ -62,6 +66,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   open,
   onCloseMobile,
   system,
+  services = null,
+  servicesLoading = false,
+  onRefreshServices,
   sessions,
   primarySessionId,
   secondarySessionId,
@@ -617,6 +624,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </ul>
               )}
             </section>
+
+            {/* Flame Homelab Services Card (only renders when FLAME_API_URL is configured) */}
+            <ServiceSwitcher
+              services={services}
+              loading={servicesLoading}
+              onRefresh={(force) => onRefreshServices?.(force)}
+            />
           </div>
 
           {/* Bottom Console Appearance & Tools Footer */}
