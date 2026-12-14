@@ -98,3 +98,104 @@ export interface InviteCodeResponse {
   code: string;
   expiresAt: string | number;
 }
+
+// Files & Diffs Explorer types
+export type WorkspaceView = 'terminal' | 'files' | 'diffs';
+
+export type VcsType = 'git' | 'jj' | null;
+
+export type FileEntryType = 'dir' | 'file' | 'symlink';
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  type: FileEntryType;
+  size: number;
+  mtime: string | number;
+  isHidden: boolean;
+  ext: string;
+}
+
+export interface FileListResponse {
+  path: string;
+  parentPath: string | null;
+  isRepo: boolean;
+  repoRoot: string | null;
+  vcs: VcsType;
+  entries: FileEntry[];
+}
+
+export interface FileReadResponse {
+  path: string;
+  name: string;
+  size: number;
+  mtime: string | number;
+  ext: string;
+  language: string;
+  isBinary: boolean;
+  truncated: boolean;
+  lineCount: number;
+  content: string;
+}
+
+export type DiffFileStatus = 'M' | 'A' | 'D' | 'R' | '?' | 'U' | string;
+
+export interface DiffFileSummary {
+  path: string;
+  oldPath?: string | null;
+  status: DiffFileStatus;
+  staged?: boolean;
+  additions: number;
+  deletions: number;
+}
+
+export interface DiffCommitInfo {
+  id: string;
+  shortId: string;
+  message: string;
+  author: string;
+  date: string;
+  isWorkingCopy?: boolean;
+}
+
+export interface DiffSummaryResponse {
+  repoRoot: string | null;
+  vcs: VcsType;
+  branch: string | null;
+  currentRef: string | null;
+  mode: 'working' | 'commit';
+  files: DiffFileSummary[];
+  commits: DiffCommitInfo[];
+}
+
+export type DiffLineType = 'context' | 'add' | 'del' | 'meta';
+
+export interface DiffHunkLine {
+  type: DiffLineType;
+  oldLine: number | null;
+  newLine: number | null;
+  content: string;
+}
+
+export interface DiffHunk {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffHunkLine[];
+}
+
+export interface FileDiffResponse {
+  repoRoot: string | null;
+  vcs: VcsType;
+  file: string;
+  ref: string | null;
+  status: DiffFileStatus;
+  isBinary: boolean;
+  truncated: boolean;
+  additions: number;
+  deletions: number;
+  rawDiff: string;
+  hunks: DiffHunk[];
+}

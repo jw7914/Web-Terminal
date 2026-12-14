@@ -14,12 +14,17 @@ import {
   RefreshCw,
   PanelLeftOpen,
   PanelLeftClose,
+  Terminal,
+  FolderOpen,
+  GitCompareArrows,
 } from 'lucide-react';
-import type { PaneStatus, SessionInfo } from '../types';
+import type { PaneStatus, SessionInfo, WorkspaceView } from '../types';
 
 interface ConsoleToolbarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  activeView: WorkspaceView;
+  onChangeView: (view: WorkspaceView) => void;
   sessions: SessionInfo[];
   primarySessionId: string | null;
   secondarySessionId: string | null;
@@ -53,6 +58,8 @@ const CONTROL_KEYS = [
 export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   sidebarOpen,
   onToggleSidebar,
+  activeView,
+  onChangeView,
   sessions,
   primarySessionId,
   secondarySessionId,
@@ -144,6 +151,65 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
             <PanelLeftOpen className="w-4 h-4" />
           )}
         </button>
+
+        <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
+
+        {/* Workspace View Switcher: Terminal | Files | Diffs */}
+        <div
+          role="tablist"
+          aria-label="Workspace mode"
+          data-testid="workspace-view-switcher"
+          className="inline-flex items-center rounded-md bg-[#11161e] border border-[#2d3540] p-0.5 shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'terminal'}
+            data-testid="view-tab-terminal"
+            onClick={() => onChangeView('terminal')}
+            title="Live Terminal Console"
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+              activeView === 'terminal'
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Terminal</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'files'}
+            data-testid="view-tab-files"
+            onClick={() => onChangeView('files')}
+            title="Browse and inspect files"
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+              activeView === 'files'
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+            <span>Files</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'diffs'}
+            data-testid="view-tab-diffs"
+            onClick={() => onChangeView('diffs')}
+            title="Traverse repository diffs and commits"
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+              activeView === 'diffs'
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <GitCompareArrows className="w-3.5 h-3.5 shrink-0" />
+            <span>Diffs</span>
+          </button>
+        </div>
 
         <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
 
@@ -370,113 +436,117 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
 
         <div className="h-4 w-px bg-[#2d3540] mx-0.5 hidden sm:block" />
 
-        {/* Split Pane */}
-        <button
-          type="button"
-          onClick={onToggleSplitMode}
-          data-testid="split-pane-toggle"
-          title={splitMode ? 'Switch to single pane' : 'Split pane (2 side-by-side terminals)'}
-          aria-label={splitMode ? 'Switch to single pane' : 'Split pane'}
-          className={`p-1.5 rounded-md transition-colors ${
-            splitMode
-              ? 'bg-[#0069ff] text-white shadow-sm'
-              : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
-          }`}
-        >
-          <Columns2 className="w-3.5 h-3.5" />
-        </button>
+        {activeView === 'terminal' && (
+          <>
+            {/* Split Pane */}
+            <button
+              type="button"
+              onClick={onToggleSplitMode}
+              data-testid="split-pane-toggle"
+              title={splitMode ? 'Switch to single pane' : 'Split pane (2 side-by-side terminals)'}
+              aria-label={splitMode ? 'Switch to single pane' : 'Split pane'}
+              className={`p-1.5 rounded-md transition-colors ${
+                splitMode
+                  ? 'bg-[#0069ff] text-white shadow-sm'
+                  : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+            </button>
 
-        {/* Search */}
-        <button
-          type="button"
-          onClick={onToggleSearch}
-          data-testid="search-toggle-btn"
-          title="Search terminal (Ctrl+Shift+F)"
-          aria-label="Search terminal"
-          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
-        >
-          <Search className="w-3.5 h-3.5" />
-        </button>
+            {/* Search */}
+            <button
+              type="button"
+              onClick={onToggleSearch}
+              data-testid="search-toggle-btn"
+              title="Search terminal (Ctrl+Shift+F)"
+              aria-label="Search terminal"
+              className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
 
-        {/* Keys Menu (^C, ^D, ^L, ^Z, Clear) */}
-        <div className="relative" ref={keysMenuRef}>
-          <button
-            type="button"
-            onClick={() => setKeysMenuOpen((v) => !v)}
-            data-testid="keys-menu-btn"
-            title="Send control keys (^C, ^D, ^L, ^Z, Clear)"
-            aria-label="Send control keys"
-            className={`p-1.5 rounded-md transition-colors ${
-              keysMenuOpen
-                ? 'bg-[#262d38] text-[#60a5fa]'
-                : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
-            }`}
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-          </button>
-
-          {keysMenuOpen && (
-            <div className="absolute right-0 mt-1.5 w-52 rounded-lg bg-[#1e242c] border border-[#2d3540] shadow-xl shadow-black/40 py-1 z-30">
-              {CONTROL_KEYS.map((item) => (
-                <button
-                  key={item.name}
-                  type="button"
-                  onClick={() => {
-                    onSendControlKey(item.seq);
-                    setKeysMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
-                >
-                  <span className="text-[#cbd5e1]">{item.desc}</span>
-                  <kbd className="px-1.5 py-0.5 rounded bg-[#151a21] border border-[#2d3540] font-mono text-[10px] font-semibold text-[#e2e8f0]">
-                    {item.name}
-                  </kbd>
-                </button>
-              ))}
-              <div className="my-1 border-t border-[#2d3540]" />
+            {/* Keys Menu (^C, ^D, ^L, ^Z, Clear) */}
+            <div className="relative" ref={keysMenuRef}>
               <button
                 type="button"
-                onClick={() => {
-                  onClearTerminal();
-                  setKeysMenuOpen(false);
-                }}
-                className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                onClick={() => setKeysMenuOpen((v) => !v)}
+                data-testid="keys-menu-btn"
+                title="Send control keys (^C, ^D, ^L, ^Z, Clear)"
+                aria-label="Send control keys"
+                className={`p-1.5 rounded-md transition-colors ${
+                  keysMenuOpen
+                    ? 'bg-[#262d38] text-[#60a5fa]'
+                    : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
+                }`}
               >
-                <span className="inline-flex items-center gap-1.5 text-[#cbd5e1]">
-                  <Trash className="w-3.5 h-3.5 text-[#94a3b8]" />
-                  Clear scrollback
-                </span>
-                <span className="text-[10px] font-mono text-[#94a3b8]">Clear</span>
+                <Keyboard className="w-3.5 h-3.5" />
               </button>
+
+              {keysMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-52 rounded-lg bg-[#1e242c] border border-[#2d3540] shadow-xl shadow-black/40 py-1 z-30">
+                  {CONTROL_KEYS.map((item) => (
+                    <button
+                      key={item.name}
+                      type="button"
+                      onClick={() => {
+                        onSendControlKey(item.seq);
+                        setKeysMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                    >
+                      <span className="text-[#cbd5e1]">{item.desc}</span>
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#151a21] border border-[#2d3540] font-mono text-[10px] font-semibold text-[#e2e8f0]">
+                        {item.name}
+                      </kbd>
+                    </button>
+                  ))}
+                  <div className="my-1 border-t border-[#2d3540]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearTerminal();
+                      setKeysMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-[#cbd5e1]">
+                      <Trash className="w-3.5 h-3.5 text-[#94a3b8]" />
+                      Clear scrollback
+                    </span>
+                    <span className="text-[10px] font-mono text-[#94a3b8]">Clear</span>
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* Copy Selection */}
-        <button
-          type="button"
-          onClick={handleCopy}
-          title="Copy selection (Ctrl+Shift+C)"
-          aria-label="Copy selection"
-          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
-        >
-          {copiedFlash ? (
-            <Check className="w-3.5 h-3.5 text-[#15cd72]" />
-          ) : (
-            <Copy className="w-3.5 h-3.5" />
-          )}
-        </button>
+            {/* Copy Selection */}
+            <button
+              type="button"
+              onClick={handleCopy}
+              title="Copy selection (Ctrl+Shift+C)"
+              aria-label="Copy selection"
+              className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
+            >
+              {copiedFlash ? (
+                <Check className="w-3.5 h-3.5 text-[#15cd72]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
 
-        {/* Paste Clipboard */}
-        <button
-          type="button"
-          onClick={onPasteClipboard}
-          title="Paste clipboard into terminal"
-          aria-label="Paste clipboard"
-          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
-        >
-          <ClipboardPaste className="w-3.5 h-3.5" />
-        </button>
+            {/* Paste Clipboard */}
+            <button
+              type="button"
+              onClick={onPasteClipboard}
+              title="Paste clipboard into terminal"
+              aria-label="Paste clipboard"
+              className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
 
         {/* Fullscreen */}
         <button

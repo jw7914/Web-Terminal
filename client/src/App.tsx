@@ -8,12 +8,14 @@ import type {
   SessionInfo,
   SystemInfo,
   TerminalThemeId,
+  WorkspaceView,
 } from './types';
 import { TERMINAL_THEMES } from './themes';
 import { clamp } from './utils/format';
 import { Sidebar } from './components/Sidebar';
 import { ConsoleToolbar } from './components/ConsoleToolbar';
 import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane';
+import { FilesDiffsPanel } from './components/FilesDiffsPanel';
 import { NewSessionModal } from './components/NewSessionModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PasteModal } from './components/PasteModal';
@@ -117,6 +119,9 @@ export const App: React.FC = () => {
 
   // Layout & pane state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSavedSidebarOpen);
+  const [activeView, setActiveView] = useState<WorkspaceView>('terminal');
+  const [explorerMounted, setExplorerMounted] = useState(false);
+  const [lastExplorerTab, setLastExplorerTab] = useState<'files' | 'diffs'>('files');
   const [splitMode, setSplitMode] = useState(false);
   const [primarySessionId, setPrimarySessionId] = useState<string | null>(null);
   const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null);
@@ -214,6 +219,8 @@ export const App: React.FC = () => {
     setSecondarySessionId(null);
     setSplitMode(false);
     setFocusedPane('primary');
+    setActiveView('terminal');
+    setExplorerMounted(false);
     setPaneStatuses({});
     setNewModalOpen(false);
     setConfirmDeleteSession(null);
@@ -404,8 +411,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isAuthorized, handleToggleSidebar]);
 
-  // Re-fit terminals smoothly immediately & after sidebar transition completes
+  // Re-fit terminals smoothly immediately & after sidebar transition or view switch completes
   useEffect(() => {
+    if (activeView !== 'terminal') return;
     const raf = window.requestAnimationFrame(() => {
       primaryPaneRef.current?.fit();
       secondaryPaneRef.current?.fit();
@@ -423,7 +431,15 @@ export const App: React.FC = () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [sidebarOpen, splitMode, isFullscreen]);
+  }, [sidebarOpen, splitMode, isFullscreen, activeView]);
+
+  const handleChangeView = useCallback((nextView: WorkspaceView) => {
+    if (nextView === 'files' || nextView === 'diffs') {
+      setExplorerMounted(true);
+      setLastExplorerTab(nextView);
+    }
+    setActiveView(nextView);
+  }, []);
 
   // Session actions
   const handleCreateSession = useCallback(
@@ -460,6 +476,7 @@ export const App: React.FC = () => {
           setPrimarySessionId(created.id);
           setFocusedPane('primary');
         }
+        setActiveView('terminal');
         return created;
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : 'Failed to create session');
@@ -475,6 +492,7 @@ export const App: React.FC = () => {
 
   const handleSelectSession = useCallback(
     (id: string) => {
+      setActiveView('terminal');
       if (!splitMode) {
         setPrimarySessionId(id);
         setFocusedPane('primary');
@@ -502,6 +520,7 @@ export const App: React.FC = () => {
 
   const handleOpenInSplit = useCallback(
     async (id: string) => {
+      setActiveView('terminal');
       if (!primarySessionId) {
         setPrimarySessionId(id);
         return;
@@ -726,6 +745,11 @@ export const App: React.FC = () => {
 
   const primarySession = sessions.find((s) => s.id === primarySessionId) ?? null;
   const secondarySession = sessions.find((s) => s.id === secondarySessionId) ?? null;
+  const activeSessionObj =
+    splitMode && focusedPane === 'secondary' && secondarySession
+      ? secondarySession
+      : primarySession;
+  const activeSessionCwd = activeSessionObj?.cwd || system?.cwd || '';
 
   // Minimal dark loading screen while checking auth status
   if (authLoading) {
@@ -818,6 +842,8 @@ export const App: React.FC = () => {
           <ConsoleToolbar
             sidebarOpen={sidebarOpen}
             onToggleSidebar={handleToggleSidebar}
+            activeView={activeView}
+            onChangeView={handleChangeView}
             sessions={orderedSessions}
             primarySessionId={primarySessionId}
             secondarySessionId={secondarySessionId}
@@ -858,8 +884,14 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Edge-to-Edge Terminal Viewport */}
+          {/* Edge-to-Edge Workspace Viewport (Terminal stays mounted when hidden!) */}
           <main className="flex-1 flex min-h-0 min-w-0 relative p-0">
+            <div
+              data-testid="terminal-workspace"
+              className={
+                activeView === 'terminal' ? 'flex-1 flex min-h-0 min-w-0' : 'hidden'
+              }
+            >
               {initialLoading ? (
                 <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-3">
                   <div className="w-8 h-8 rounded-full border-2 border-[#0069ff] border-t-transparent animate-spin" />
@@ -932,7 +964,18 @@ export const App: React.FC = () => {
                   )}
                 </div>
               )}
-            </main>
+            </div>
+
+            {explorerMounted && (
+              <FilesDiffsPanel
+                activeView={activeView === 'terminal' ? lastExplorerTab : activeView}
+                isVisible={activeView !== 'terminal'}
+                activeSessionCwd={activeSessionCwd}
+                activeSessionName={activeSessionObj?.name}
+                onChangeView={handleChangeView}
+              />
+            )}
+          </main>
         </div>
       </div>
 

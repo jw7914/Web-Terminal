@@ -7,6 +7,10 @@ import type {
 import type {
   AuthStatus,
   CreateSessionInput,
+  DiffSummaryResponse,
+  FileDiffResponse,
+  FileListResponse,
+  FileReadResponse,
   InviteCodeResponse,
   PasskeyInfo,
   SessionInfo,
@@ -221,5 +225,49 @@ export const api = {
     const token = getAuthToken();
     const qs = token ? `?token=${encodeURIComponent(token)}` : '';
     return `${protocol}//${host}/ws/terminal/${encodeURIComponent(sessionId)}${qs}`;
+  },
+
+  // Files & Diffs Explorer API
+  listFiles: (dirPath?: string, showHidden = false): Promise<FileListResponse> => {
+    const params = new URLSearchParams();
+    if (dirPath) {
+      params.set('path', dirPath);
+    }
+    params.set('showHidden', showHidden ? 'true' : 'false');
+    return request<FileListResponse>(`/api/files/list?${params.toString()}`);
+  },
+
+  readFile: (filePath: string): Promise<FileReadResponse> => {
+    const params = new URLSearchParams({ path: filePath });
+    return request<FileReadResponse>(`/api/files/read?${params.toString()}`);
+  },
+
+  getDiffSummary: (dirPath?: string, ref?: string): Promise<DiffSummaryResponse> => {
+    const params = new URLSearchParams();
+    if (dirPath) {
+      params.set('path', dirPath);
+    }
+    if (ref) {
+      params.set('ref', ref);
+    }
+    const qs = params.toString();
+    return request<DiffSummaryResponse>(qs ? `/api/diffs/summary?${qs}` : '/api/diffs/summary');
+  },
+
+  getFileDiff: (
+    dirPath: string,
+    file: string,
+    ref?: string,
+    context = 3
+  ): Promise<FileDiffResponse> => {
+    const params = new URLSearchParams({
+      path: dirPath,
+      file,
+      context: String(context),
+    });
+    if (ref) {
+      params.set('ref', ref);
+    }
+    return request<FileDiffResponse>(`/api/diffs/file?${params.toString()}`);
   },
 };

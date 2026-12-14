@@ -72,6 +72,7 @@ async function runTests() {
     snippetsPath,
     autoCreateDefault: true,
     token: '',
+    mongoUri: '',
   });
 
   await new Promise((resolve) => instance.server.listen(0, '127.0.0.1', resolve));
@@ -368,6 +369,7 @@ async function runTests() {
         authRequired: false,
         autoCreateDefault: false,
         token: '',
+        mongoUri: '',
       });
       await new Promise((resolve) => namingServer.server.listen(0, '127.0.0.1', resolve));
       const namingPort = namingServer.server.address().port;
@@ -443,6 +445,7 @@ async function runTests() {
         authRequired: false,
         autoCreateDefault: true,
         token: 'super-secret-token',
+        mongoUri: '',
       });
       await new Promise((resolve) => authed.server.listen(0, '127.0.0.1', resolve));
       const authPort = authed.server.address().port;
@@ -455,6 +458,17 @@ async function runTests() {
         const unauthRes = await fetch(`http://127.0.0.1:${authPort}/api/sessions`);
         assert.equal(unauthRes.status, 401);
 
+        // Files & Diffs endpoints must also reject unauthenticated requests with 401
+        for (const ep of [
+          '/api/files/list',
+          '/api/files/read?path=/etc/hostname',
+          '/api/diffs/summary',
+          '/api/diffs/file?file=README.md',
+        ]) {
+          const r = await fetch(`http://127.0.0.1:${authPort}${ep}`);
+          assert.equal(r.status, 401, `Expected 401 on unauthenticated ${ep}`);
+        }
+
         // Protected API succeeds with Bearer header
         const bearerRes = await fetch(`http://127.0.0.1:${authPort}/api/sessions`, {
           headers: { Authorization: 'Bearer super-secret-token' },
@@ -462,6 +476,12 @@ async function runTests() {
         assert.equal(bearerRes.status, 200);
         const { sessions } = await bearerRes.json();
         const sid = sessions[0].id;
+
+        const authedFilesRes = await fetch(
+          `http://127.0.0.1:${authPort}/api/files/list?path=${encodeURIComponent(tokenDir)}`,
+          { headers: { Authorization: 'Bearer super-secret-token' } }
+        );
+        assert.equal(authedFilesRes.status, 200);
 
         // Protected API succeeds with ?token= query param
         const queryRes = await fetch(
@@ -497,6 +517,7 @@ async function runTests() {
       dataDir: authDir,
       authRequired: true,
       token: '',
+      mongoUri: '',
     });
     await new Promise((resolve) => passkeyServer.server.listen(0, '127.0.0.1', resolve));
     const pkPort = passkeyServer.server.address().port;
@@ -522,7 +543,17 @@ async function runTests() {
       });
 
       await test('Unauthenticated /api/system, /api/sessions, /api/tmux, /api/auth/passkeys, and WS all return 401', async () => {
-        for (const ep of ['/api/system', '/api/sessions', '/api/tmux', '/api/snippets', '/api/auth/passkeys']) {
+        for (const ep of [
+          '/api/system',
+          '/api/sessions',
+          '/api/tmux',
+          '/api/snippets',
+          '/api/auth/passkeys',
+          '/api/files/list',
+          '/api/files/read?path=/etc/hostname',
+          '/api/diffs/summary',
+          '/api/diffs/file?file=README.md',
+        ]) {
           const res = await fetch(`${pkBase}${ep}`);
           assert.equal(res.status, 401, `Expected 401 on GET ${ep}, got ${res.status}`);
           const body = await res.json();
@@ -1049,6 +1080,462 @@ async function runTests() {
       });
     } else {
       console.log('  - (skipped MongoDB persistence test: MongoDB not reachable)');
+    }
+
+    // =========================================================================
+    // Files & Diffs Explorer API Suite
+    // =========================================================================
+    console.log('\nRunning Files & Diffs Explorer tests');
+
+    await test('GET /api/files/list lists directories sorted dirs-first, respects showHidden, parentPath, ~, and errors', async () => {
+      const fxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-files-test-'));
+      try {
+        fs.mkdirSync(path.join(fxDir, 'zebra-dir'));
+        fs.mkdirSync(path.join(fxDir, 'Alpha-Dir'));
+        fs.mkdirSync(path.join(fxDir, '.hidden-dir'));
+        fs.writeFileSync(path.join(fxDir, 'beta.txt'), 'hello\n');
+        fs.writeFileSync(path.join(fxDir, 'apple.ts'), 'export const x = 1;\n');
+        fs.writeFileSync(path.join(fxDir, '.secret'), 'top-secret\n');
+        fs.symlinkSync(path.join(fxDir, 'beta.txt'), path.join(fxDir, 'link-to-beta'));
+
+        // Default: hidden files excluded
+        const res = await fetch(`${baseUrl}/api/files/list?path=${encodeURIComponent(fxDir)}`);
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.path, fxDir);
+        assert.equal(body.parentPath, path.dirname(fxDir));
+        assert.equal(body.isRepo, false);
+        assert.equal(body.repoRoot, null);
+        assert.equal(body.vcs, null);
+
+        const names = body.entries.map((e) => e.name);
+        assert.deepEqual(names, ['Alpha-Dir', 'zebra-dir', 'apple.ts', 'beta.txt', 'link-to-beta']);
+        assert.equal(body.entries[0].type, 'dir');
+        assert.equal(body.entries[0].ext, '');
+        assert.equal(body.entries[2].type, 'file');
+        assert.equal(body.entries[2].ext, '.ts');
+        assert.equal(body.entries[4].type, 'symlink');
+        assert.ok(body.entries.every((e) => e.isHidden === false));
+
+        // showHidden=true includes hidden dir & file
+        const hiddenRes = await fetch(
+          `${baseUrl}/api/files/list?path=${encodeURIComponent(fxDir)}&showHidden=true`
+        );
+        assert.equal(hiddenRes.status, 200);
+        const hiddenBody = await hiddenRes.json();
+        const hiddenNames = hiddenBody.entries.map((e) => e.name);
+        assert.ok(hiddenNames.includes('.hidden-dir'));
+        assert.ok(hiddenNames.includes('.secret'));
+        assert.equal(hiddenBody.entries.find((e) => e.name === '.secret').isHidden, true);
+
+        // Missing directory -> 404
+        const missingRes = await fetch(
+          `${baseUrl}/api/files/list?path=${encodeURIComponent(path.join(fxDir, 'does-not-exist'))}`
+        );
+        assert.equal(missingRes.status, 404);
+
+        // File instead of directory -> 400
+        const notDirRes = await fetch(
+          `${baseUrl}/api/files/list?path=${encodeURIComponent(path.join(fxDir, 'beta.txt'))}`
+        );
+        assert.equal(notDirRes.status, 400);
+
+        // Default path and '~' expand to os.homedir()
+        const homeRes = await fetch(`${baseUrl}/api/files/list`);
+        assert.equal(homeRes.status, 200);
+        assert.equal((await homeRes.json()).path, os.homedir());
+
+        const tildeRes = await fetch(`${baseUrl}/api/files/list?path=~`);
+        assert.equal(tildeRes.status, 200);
+        assert.equal((await tildeRes.json()).path, os.homedir());
+      } finally {
+        fs.rmSync(fxDir, { recursive: true, force: true });
+      }
+    });
+
+    await test('GET /api/files/read handles text, language detection, binary files, truncation, and errors', async () => {
+      const rdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-read-test-'));
+      try {
+        const tsFile = path.join(rdDir, 'sample.tsx');
+        fs.writeFileSync(tsFile, 'export function App() {\n  return <div />;\n}\n');
+
+        const dockerFile = path.join(rdDir, 'Dockerfile');
+        fs.writeFileSync(dockerFile, 'FROM node:22\nWORKDIR /app\n');
+
+        const binFile = path.join(rdDir, 'image.bin');
+        fs.writeFileSync(binFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]));
+
+        const bigFile = path.join(rdDir, 'large.txt');
+        fs.writeFileSync(bigFile, '0123456789\n'.repeat(100)); // 1100 bytes
+
+        // Text file
+        const tsRes = await fetch(`${baseUrl}/api/files/read?path=${encodeURIComponent(tsFile)}`);
+        assert.equal(tsRes.status, 200);
+        const tsBody = await tsRes.json();
+        assert.equal(tsBody.name, 'sample.tsx');
+        assert.equal(tsBody.ext, '.tsx');
+        assert.equal(tsBody.language, 'tsx');
+        assert.equal(tsBody.isBinary, false);
+        assert.equal(tsBody.truncated, false);
+        assert.equal(tsBody.lineCount, 3);
+        assert.ok(tsBody.content.includes('export function App'));
+
+        // Dockerfile language detection
+        const dockRes = await fetch(`${baseUrl}/api/files/read?path=${encodeURIComponent(dockerFile)}`);
+        assert.equal(dockRes.status, 200);
+        assert.equal((await dockRes.json()).language, 'dockerfile');
+
+        // Binary detection
+        const binRes = await fetch(`${baseUrl}/api/files/read?path=${encodeURIComponent(binFile)}`);
+        assert.equal(binRes.status, 200);
+        const binBody = await binRes.json();
+        assert.equal(binBody.isBinary, true);
+        assert.equal(binBody.content, '');
+        assert.equal(binBody.lineCount, 0);
+
+        // Truncation
+        const truncRes = await fetch(
+          `${baseUrl}/api/files/read?path=${encodeURIComponent(bigFile)}&maxBytes=22`
+        );
+        assert.equal(truncRes.status, 200);
+        const truncBody = await truncRes.json();
+        assert.equal(truncBody.truncated, true);
+        assert.equal(truncBody.size, 1100);
+        assert.equal(Buffer.byteLength(truncBody.content, 'utf8'), 22);
+        assert.equal(truncBody.lineCount, 2);
+
+        // Directory -> 400, Missing -> 404
+        assert.equal(
+          (await fetch(`${baseUrl}/api/files/read?path=${encodeURIComponent(rdDir)}`)).status,
+          400
+        );
+        assert.equal(
+          (await fetch(`${baseUrl}/api/files/read?path=${encodeURIComponent(path.join(rdDir, 'nope.txt'))}`)).status,
+          404
+        );
+      } finally {
+        fs.rmSync(rdDir, { recursive: true, force: true });
+      }
+    });
+
+    await test('GET /api/diffs/summary and /api/diffs/file handle git working tree, commits, hunks, untracked files, and security checks', async () => {
+      const nonRepoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-nonrepo-'));
+      const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-gitdiff-'));
+      const outsideFile = path.join(nonRepoDir, 'outside-secret.txt');
+      fs.writeFileSync(outsideFile, 'SECRET_OUTSIDE_REPO\n');
+
+      const git = (args) =>
+        execFileSync('git', args, {
+          cwd: repoDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'Test User',
+            GIT_AUTHOR_EMAIL: 'test@example.com',
+            GIT_COMMITTER_NAME: 'Test User',
+            GIT_COMMITTER_EMAIL: 'test@example.com',
+          },
+        }).trim();
+
+      try {
+        // Non-repo directory returns clean empty summary
+        const nonRepoRes = await fetch(
+          `${baseUrl}/api/diffs/summary?path=${encodeURIComponent(nonRepoDir)}`
+        );
+        assert.equal(nonRepoRes.status, 200);
+        assert.deepEqual(await nonRepoRes.json(), {
+          repoRoot: null,
+          vcs: null,
+          branch: null,
+          currentRef: null,
+          mode: 'working',
+          files: [],
+          commits: [],
+        });
+
+        // Set up git repo with 2 commits
+        git(['init', '-b', 'main']);
+        fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+        fs.writeFileSync(
+          path.join(repoDir, 'src/app.js'),
+          'line1\nline2\nline3\nline4\nline5\n'
+        );
+        fs.writeFileSync(path.join(repoDir, 'README.md'), '# Repo\nInitial\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'chore: initial commit']);
+        const firstCommit = git(['rev-parse', 'HEAD']);
+
+        fs.writeFileSync(path.join(repoDir, 'README.md'), '# Repo\nUpdated in commit 2\n');
+        git(['add', 'README.md']);
+        git(['commit', '-m', 'docs: update readme']);
+        const secondCommit = git(['rev-parse', 'HEAD']);
+
+        // Verify listDirectory detects repo from nested subdirectory
+        const subListRes = await fetch(
+          `${baseUrl}/api/files/list?path=${encodeURIComponent(path.join(repoDir, 'src'))}`
+        );
+        assert.equal(subListRes.status, 200);
+        const subList = await subListRes.json();
+        assert.equal(subList.isRepo, true);
+        assert.equal(subList.repoRoot, repoDir);
+        assert.equal(subList.vcs, 'git');
+
+        // Working tree edits: modify tracked, stage a new file, add untracked text & binary
+        fs.writeFileSync(
+          path.join(repoDir, 'src/app.js'),
+          'line1\nline2-edited\nline3\nline3b-added\nline4\nline5\n'
+        );
+        fs.writeFileSync(path.join(repoDir, 'staged.txt'), 'staged line 1\nstaged line 2\n');
+        git(['add', 'staged.txt']);
+        // Intent-to-add file (" A" in git status, as created by colocated jj snapshots)
+        fs.writeFileSync(path.join(repoDir, 'intent.txt'), 'intent 1\nintent 2\nintent 3\n');
+        git(['add', '-N', 'intent.txt']);
+        fs.writeFileSync(path.join(repoDir, 'untracked.txt'), 'alpha\nbeta\ngamma\n');
+        fs.writeFileSync(
+          path.join(repoDir, 'untracked.bin'),
+          Buffer.from([0x00, 0x01, 0x02, 0x03])
+        );
+        fs.symlinkSync(outsideFile, path.join(repoDir, 'escape-link.txt'));
+
+        // Working tree summary
+        const sumRes = await fetch(
+          `${baseUrl}/api/diffs/summary?path=${encodeURIComponent(path.join(repoDir, 'src'))}`
+        );
+        assert.equal(sumRes.status, 200);
+        const sum = await sumRes.json();
+        assert.equal(sum.repoRoot, repoDir);
+        assert.equal(sum.vcs, 'git');
+        assert.equal(sum.branch, 'main');
+        assert.equal(sum.currentRef, secondCommit);
+        assert.equal(sum.mode, 'working');
+        assert.equal(sum.commits.length, 2);
+        assert.equal(sum.commits[0].id, secondCommit);
+        assert.equal(sum.commits[0].message, 'docs: update readme');
+        assert.equal(sum.commits[1].id, firstCommit);
+
+        const modEntry = sum.files.find((f) => f.path === 'src/app.js');
+        assert.ok(modEntry, 'Expected src/app.js in summary');
+        assert.equal(modEntry.status, 'M');
+        assert.equal(modEntry.additions, 2);
+        assert.equal(modEntry.deletions, 1);
+
+        const stagedEntry = sum.files.find((f) => f.path === 'staged.txt');
+        assert.ok(stagedEntry, 'Expected staged.txt in summary');
+        assert.equal(stagedEntry.status, 'A');
+        assert.equal(stagedEntry.staged, true);
+        assert.equal(stagedEntry.additions, 2);
+
+        const intentEntry = sum.files.find((f) => f.path === 'intent.txt');
+        assert.ok(intentEntry, 'Expected intent.txt in summary');
+        assert.equal(intentEntry.status, 'A');
+        assert.equal(intentEntry.staged, false);
+        assert.equal(intentEntry.additions, 3);
+        assert.equal(intentEntry.deletions, 0);
+
+        const untrackedEntry = sum.files.find((f) => f.path === 'untracked.txt');
+        assert.ok(untrackedEntry, 'Expected untracked.txt in summary');
+        assert.equal(untrackedEntry.status, '?');
+        assert.equal(untrackedEntry.additions, 3);
+        assert.equal(untrackedEntry.deletions, 0);
+
+        // Historical commit summary (root commit)
+        const commitSumRes = await fetch(
+          `${baseUrl}/api/diffs/summary?path=${encodeURIComponent(repoDir)}&ref=${encodeURIComponent(firstCommit)}`
+        );
+        assert.equal(commitSumRes.status, 200);
+        const commitSum = await commitSumRes.json();
+        assert.equal(commitSum.mode, 'commit');
+        assert.equal(commitSum.currentRef, firstCommit);
+        const rootApp = commitSum.files.find((f) => f.path === 'src/app.js');
+        assert.ok(rootApp);
+        assert.equal(rootApp.status, 'A');
+        assert.equal(rootApp.additions, 5);
+
+        // File diff for modified tracked file
+        const modDiffRes = await fetch(
+          `${baseUrl}/api/diffs/file?path=${encodeURIComponent(repoDir)}&file=${encodeURIComponent('src/app.js')}&context=1`
+        );
+        assert.equal(modDiffRes.status, 200);
+        const modDiff = await modDiffRes.json();
+        assert.equal(modDiff.repoRoot, repoDir);
+        assert.equal(modDiff.vcs, 'git');
+        assert.equal(modDiff.file, 'src/app.js');
+        assert.equal(modDiff.ref, null);
+        assert.equal(modDiff.status, 'M');
+        assert.equal(modDiff.isBinary, false);
+        assert.equal(modDiff.additions, 2);
+        assert.equal(modDiff.deletions, 1);
+        assert.ok(modDiff.hunks.length >= 1);
+        const allLines = modDiff.hunks.flatMap((h) => h.lines);
+        const delLine = allLines.find((l) => l.type === 'del');
+        assert.equal(delLine.content, 'line2');
+        assert.equal(delLine.oldLine, 2);
+        assert.equal(delLine.newLine, null);
+        const addedLines = allLines.filter((l) => l.type === 'add');
+        assert.deepEqual(
+          addedLines.map((l) => [l.newLine, l.content]),
+          [
+            [2, 'line2-edited'],
+            [4, 'line3b-added'],
+          ]
+        );
+
+        // File diff for intent-to-add (" A") file
+        const intentDiffRes = await fetch(
+          `${baseUrl}/api/diffs/file?path=${encodeURIComponent(repoDir)}&file=intent.txt`
+        );
+        assert.equal(intentDiffRes.status, 200);
+        const intentDiff = await intentDiffRes.json();
+        assert.equal(intentDiff.status, 'A');
+        assert.equal(intentDiff.additions, 3);
+        assert.equal(intentDiff.deletions, 0);
+        assert.equal(intentDiff.hunks.length, 1);
+
+        // File diff for untracked text file
+        const untrackedDiffRes = await fetch(
+          `${baseUrl}/api/diffs/file?path=${encodeURIComponent(repoDir)}&file=untracked.txt`
+        );
+        assert.equal(untrackedDiffRes.status, 200);
+        const untrackedDiff = await untrackedDiffRes.json();
+        assert.equal(untrackedDiff.status, '?');
+        assert.equal(untrackedDiff.isBinary, false);
+        assert.equal(untrackedDiff.additions, 3);
+        assert.equal(untrackedDiff.deletions, 0);
+        assert.equal(untrackedDiff.hunks.length, 1);
+        assert.deepEqual(
+          untrackedDiff.hunks[0].lines.map((l) => [l.type, l.oldLine, l.newLine, l.content]),
+          [
+            ['add', null, 1, 'alpha'],
+            ['add', null, 2, 'beta'],
+            ['add', null, 3, 'gamma'],
+          ]
+        );
+
+        // File diff for untracked binary file
+        const binDiffRes = await fetch(
+          `${baseUrl}/api/diffs/file?path=${encodeURIComponent(repoDir)}&file=untracked.bin`
+        );
+        assert.equal(binDiffRes.status, 200);
+        const binDiff = await binDiffRes.json();
+        assert.equal(binDiff.isBinary, true);
+        assert.deepEqual(binDiff.hunks, []);
+
+        // File diff for historical commit ref
+        const histDiffRes = await fetch(
+          `${baseUrl}/api/diffs/file?path=${encodeURIComponent(repoDir)}&file=README.md&ref=${encodeURIComponent(secondCommit)}`
+        );
+        assert.equal(histDiffRes.status, 200);
+        const histDiff = await histDiffRes.json();
+        assert.equal(histDiff.ref, secondCommit);
+        assert.equal(histDiff.additions, 1);
+        assert.equal(histDiff.deletions, 1);
+        assert.ok(histDiff.hunks[0].lines.some((l) => l.type === 'add' && l.content === 'Updated in commit 2'));
+
+        // Security: reject path traversal, absolute paths, symlink escape, and bad refs
+        for (const badFile of ['../etc/passwd', 'src/../../etc/passwd', '/etc/passwd', 'escape-link.txt']) {
+          const r = await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(repoDir)}&file=${encodeURIComponent(badFile)}`
+          );
+          assert.equal(r.status, 400, `Expected 400 for unsafe file path: ${badFile}`);
+        }
+
+        for (const badRef of ['--exec=id', '-p', 'HEAD..main', 'HEAD;echo hi']) {
+          const r1 = await fetch(
+            `${baseUrl}/api/diffs/summary?path=${encodeURIComponent(repoDir)}&ref=${encodeURIComponent(badRef)}`
+          );
+          assert.equal(r1.status, 400, `Expected 400 for unsafe ref in summary: ${badRef}`);
+          const r2 = await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(repoDir)}&file=README.md&ref=${encodeURIComponent(badRef)}`
+          );
+          assert.equal(r2.status, 400, `Expected 400 for unsafe ref in file diff: ${badRef}`);
+        }
+
+        // Unknown commit ref -> 404
+        const unknownRefRes = await fetch(
+          `${baseUrl}/api/diffs/summary?path=${encodeURIComponent(repoDir)}&ref=deadbeefdeadbeef`
+        );
+        assert.equal(unknownRefRes.status, 404);
+      } finally {
+        fs.rmSync(nonRepoDir, { recursive: true, force: true });
+        fs.rmSync(repoDir, { recursive: true, force: true });
+      }
+    });
+
+    // Test pure jj (non-colocated) repository support when jj is installed
+    let jjAvailable = false;
+    try {
+      execFileSync('jj', ['--version'], { stdio: 'ignore' });
+      jjAvailable = true;
+    } catch {
+      jjAvailable = false;
+    }
+
+    if (jjAvailable) {
+      await test('GET /api/diffs/summary and /api/diffs/file support non-colocated jj repositories', async () => {
+        const jjDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-jjdiff-'));
+        const jj = (args) =>
+          execFileSync('jj', ['--no-pager', '--color=never', ...args], {
+            cwd: jjDir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+        try {
+          jj(['git', 'init', '--no-colocate', '.']);
+          fs.writeFileSync(path.join(jjDir, 'notes.txt'), 'one\ntwo\n');
+          jj(['commit', '-m', 'jj initial']);
+          fs.writeFileSync(path.join(jjDir, 'notes.txt'), 'one\ntwo-updated\nthree\n');
+          fs.writeFileSync(path.join(jjDir, 'added.txt'), 'brand new\n');
+
+          const listRes = await fetch(`${baseUrl}/api/files/list?path=${encodeURIComponent(jjDir)}`);
+          assert.equal(listRes.status, 200);
+          const listBody = await listRes.json();
+          assert.equal(listBody.isRepo, true);
+          assert.equal(listBody.vcs, 'jj');
+          assert.equal(listBody.repoRoot, jjDir);
+
+          const sumRes = await fetch(`${baseUrl}/api/diffs/summary?path=${encodeURIComponent(jjDir)}`);
+          assert.equal(sumRes.status, 200);
+          const sum = await sumRes.json();
+          assert.equal(sum.vcs, 'jj');
+          assert.equal(sum.mode, 'working');
+          assert.ok(sum.commits.length >= 2);
+          assert.equal(sum.commits[0].isWorkingCopy, true);
+          assert.equal(sum.commits[1].message, 'jj initial');
+
+          const notesEntry = sum.files.find((f) => f.path === 'notes.txt');
+          assert.ok(notesEntry);
+          assert.equal(notesEntry.status, 'M');
+          assert.equal(notesEntry.additions, 2);
+          assert.equal(notesEntry.deletions, 1);
+
+          const addedEntry = sum.files.find((f) => f.path === 'added.txt');
+          assert.ok(addedEntry);
+          assert.equal(addedEntry.status, 'A');
+          assert.equal(addedEntry.additions, 1);
+
+          const diffRes = await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(jjDir)}&file=notes.txt`
+          );
+          assert.equal(diffRes.status, 200);
+          const diff = await diffRes.json();
+          assert.equal(diff.vcs, 'jj');
+          assert.equal(diff.additions, 2);
+          assert.equal(diff.deletions, 1);
+          assert.equal(diff.hunks.length, 1);
+
+          // Historical commit ref in jj
+          const parentId = sum.commits[1].id;
+          const parentSumRes = await fetch(
+            `${baseUrl}/api/diffs/summary?path=${encodeURIComponent(jjDir)}&ref=${encodeURIComponent(parentId)}`
+          );
+          assert.equal(parentSumRes.status, 200);
+          const parentSum = await parentSumRes.json();
+          assert.equal(parentSum.mode, 'commit');
+          assert.ok(parentSum.files.some((f) => f.path === 'notes.txt' && f.status === 'A'));
+        } finally {
+          fs.rmSync(jjDir, { recursive: true, force: true });
+        }
+      });
     }
 
     console.log(`\nAll ${passed} backend tests passed!`);

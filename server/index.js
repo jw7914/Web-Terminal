@@ -7,6 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 
 import { AuthManager, resolveDataDir } from './auth.js';
+import {
+  getDiffSummary,
+  getFileDiff,
+  listDirectory,
+  readFileContent,
+} from './filesService.js';
 import { PtyManager } from './ptyManager.js';
 import {
   DEFAULT_MONGODB_DB,
@@ -303,6 +309,66 @@ export function createTerminalServer(options = {}) {
       return res.status(404).json({ error: 'Snippet not found' });
     }
     res.json({ ok: true });
+  });
+
+  // Files & Diffs Explorer endpoints
+  app.get('/api/files/list', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const showHidden = req.query.showHidden === 'true' || req.query.showHidden === '1';
+      const result = await listDirectory(requestedPath, { showHidden });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/files/read', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const maxBytes =
+        req.query.maxBytes !== undefined && req.query.maxBytes !== ''
+          ? Number(req.query.maxBytes)
+          : undefined;
+      const result = await readFileContent(requestedPath, maxBytes !== undefined ? { maxBytes } : {});
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/diffs/summary', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const ref = typeof req.query.ref === 'string' ? req.query.ref : '';
+      const limit =
+        req.query.limit !== undefined && req.query.limit !== ''
+          ? Number(req.query.limit)
+          : undefined;
+      const result = await getDiffSummary(requestedPath, {
+        ref,
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/diffs/file', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const file = typeof req.query.file === 'string' ? req.query.file : '';
+      const ref = typeof req.query.ref === 'string' ? req.query.ref : '';
+      const context =
+        req.query.context !== undefined && req.query.context !== ''
+          ? Number(req.query.context)
+          : 3;
+      const result = await getFileDiff(requestedPath, { file, ref, context });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Unknown API routes -> JSON 404
