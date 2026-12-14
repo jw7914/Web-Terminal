@@ -22,6 +22,9 @@ Environment="MONGODB_URI=mongodb://127.0.0.1:27017"
 Environment="MONGODB_DB=web_terminal"
 # Uncomment to require bearer/query token authentication:
 # Environment="TERMINAL_GUI_TOKEN=change-me"
+# Uncomment to enable the Quick Service Switcher wired to a Flame UI instance:
+# Environment="FLAME_API_URL=http://127.0.0.1:5005"
+# Environment="FLAME_DASHBOARD_URL=https://start.example.com"
 Environment="PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=/usr/bin/node %h/Web-Terminal/server/index.js
 Restart=always

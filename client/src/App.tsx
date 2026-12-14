@@ -5,6 +5,7 @@ import type {
   AuthStatus,
   CreateSessionInput,
   PaneStatus,
+  ServicesResponse,
   SessionInfo,
   SystemInfo,
   TerminalThemeId,
@@ -181,6 +182,8 @@ export const App: React.FC = () => {
   // Core server data
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [services, setServices] = useState<ServicesResponse | null>(null);
+  const [servicesLoading, setServicesLoading] = useState(false);
   const [sessionOrder, setSessionOrder] = useState<string[]>(loadSavedSessionOrder);
   const [initialLoading, setInitialLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -309,6 +312,8 @@ export const App: React.FC = () => {
     setInitialLoading(true);
     setBannerError(null);
     setSessions([]);
+    setServices(null);
+    setServicesLoading(false);
     setPrimarySessionId(null);
     setSecondarySessionId(null);
     setSplitMode(false);
@@ -386,6 +391,18 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const fetchServices = useCallback(async (refresh = false) => {
+    setServicesLoading(true);
+    try {
+      const data = await api.getServices(refresh);
+      setServices(data);
+    } catch {
+      // Silently ignore errors so terminal startup/usage is never blocked
+    } finally {
+      setServicesLoading(false);
+    }
+  }, []);
+
   // Step 2: Bootstrap host & sessions once authorized
   useEffect(() => {
     if (!isAuthorized) return;
@@ -394,6 +411,8 @@ export const App: React.FC = () => {
 
     let cancelled = false;
     setInitialLoading(true);
+    // Fetch optional Flame service discovery in parallel without blocking terminal bootstrap
+    void fetchServices(false);
     (async () => {
       try {
         const [, initialSessions] = await Promise.all([
@@ -436,7 +455,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isAuthorized, fetchSystem, fetchSessions]);
+  }, [isAuthorized, fetchSystem, fetchSessions, fetchServices]);
 
   // Poll telemetry every 3 seconds when authorized
   useEffect(() => {
@@ -1322,6 +1341,9 @@ export const App: React.FC = () => {
           <ConsoleToolbar
             sidebarOpen={sidebarOpen}
             onToggleSidebar={handleToggleSidebar}
+            services={services}
+            servicesLoading={servicesLoading}
+            onRefreshServices={(force) => void fetchServices(Boolean(force))}
             activeView={activeView}
             explorerSplit={explorerSplit}
             explorerTab={activeExplorerTab}

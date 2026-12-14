@@ -1,7 +1,18 @@
-import React, { useMemo } from 'react';
-import type { DiffHunk, DiffHunkLine } from '../../types';
+import React, { useMemo, useState } from 'react';
+import { Plus, Minus, RotateCcw, Loader2, X } from 'lucide-react';
+import type { DiffHunk, DiffHunkLine, DiffScope, VcsHunkMode } from '../../types';
 
 export type DiffViewMode = 'unified' | 'split';
+
+export function buildHunkPatch(file: string, hunk: DiffHunk): string {
+  const bodyLines = hunk.lines.map((line) => {
+    if (line.type === 'add') return `+${line.content}`;
+    if (line.type === 'del') return `-${line.content}`;
+    if (line.type === 'meta') return line.content;
+    return ` ${line.content}`;
+  });
+  return `--- a/${file}\n+++ b/${file}\n${hunk.header}\n${bodyLines.join('\n')}\n`;
+}
 
 interface DiffHunkViewerProps {
   hunks: DiffHunk[];
@@ -9,6 +20,11 @@ interface DiffHunkViewerProps {
   activeHunkIndex: number;
   onSelectHunk: (index: number) => void;
   hunkRefs: React.MutableRefObject<Array<HTMLDivElement | null>>;
+  canStageHunk?: boolean;
+  canDiscardHunk?: boolean;
+  diffScope?: DiffScope;
+  busyHunkIndex?: number | null;
+  onHunkAction?: (hunk: DiffHunk, hunkIndex: number, mode: VcsHunkMode) => void;
 }
 
 type SplitRow =
@@ -256,11 +272,24 @@ export const DiffHunkViewer: React.FC<DiffHunkViewerProps> = ({
   activeHunkIndex,
   onSelectHunk,
   hunkRefs,
+  canStageHunk = false,
+  canDiscardHunk = false,
+  diffScope = 'all',
+  busyHunkIndex = null,
+  onHunkAction,
 }) => {
+  const [confirmDiscardIdx, setConfirmDiscardIdx] = useState<number | null>(null);
+
   return (
     <div className="p-3 space-y-3" data-testid="diff-hunks-container">
       {hunks.map((hunk, idx) => {
         const isActive = idx === activeHunkIndex;
+        const isBusy = busyHunkIndex === idx;
+        const isConfirmingDiscard = confirmDiscardIdx === idx;
+        const showStage = Boolean(onHunkAction && canStageHunk && diffScope !== 'staged');
+        const showUnstage = Boolean(onHunkAction && canStageHunk && diffScope === 'staged');
+        const showDiscard = Boolean(onHunkAction && canDiscardHunk && diffScope !== 'staged');
+
         return (
           <div
             key={`${hunk.header}-${idx}`}
@@ -287,15 +316,106 @@ export const DiffHunkViewer: React.FC<DiffHunkViewerProps> = ({
               <span className="truncate" title={hunk.header}>
                 {hunk.header}
               </span>
-              <span
-                className={`shrink-0 text-[10px] font-sans font-semibold px-1.5 py-0.5 rounded border ${
-                  isActive
-                    ? 'bg-[#0069ff]/25 text-[#93c5fd] border-[#0080ff]/45'
-                    : 'bg-[#1b2433] text-[#94a3b8] border-[#2b3648]'
-                }`}
-              >
-                Hunk {idx + 1} / {hunks.length}
-              </span>
+
+              <div className="flex items-center gap-1.5 shrink-0 font-sans">
+                {showStage && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDiscardIdx(null);
+                      onHunkAction?.(hunk, idx, 'stage');
+                    }}
+                    data-testid={`hunk-stage-btn-${idx}`}
+                    title="Stage this hunk"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 disabled:opacity-45 transition-colors"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Plus className="w-3 h-3" />
+                    )}
+                    <span>Stage Hunk</span>
+                  </button>
+                )}
+
+                {showUnstage && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDiscardIdx(null);
+                      onHunkAction?.(hunk, idx, 'unstage');
+                    }}
+                    data-testid={`hunk-unstage-btn-${idx}`}
+                    title="Unstage this hunk"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 disabled:opacity-45 transition-colors"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Minus className="w-3 h-3" />
+                    )}
+                    <span>Unstage Hunk</span>
+                  </button>
+                )}
+
+                {showDiscard &&
+                  (isConfirmingDiscard ? (
+                    <span
+                      className="inline-flex items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setConfirmDiscardIdx(null);
+                          onHunkAction?.(hunk, idx, 'discard');
+                        }}
+                        data-testid={`hunk-discard-confirm-${idx}`}
+                        className="px-2 py-0.5 rounded text-[10.5px] font-semibold bg-rose-600 hover:bg-rose-500 text-white transition-colors"
+                      >
+                        Confirm Discard
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDiscardIdx(null)}
+                        aria-label="Cancel discard hunk"
+                        className="p-0.5 rounded bg-[#1b2433] hover:bg-[#2a364a] text-[#94a3b8] hover:text-white"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDiscardIdx(idx);
+                      }}
+                      data-testid={`hunk-discard-btn-${idx}`}
+                      title="Discard changes in this hunk"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 disabled:opacity-45 transition-colors"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span className="hidden sm:inline">Discard</span>
+                    </button>
+                  ))}
+
+                <span
+                  className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                    isActive
+                      ? 'bg-[#0069ff]/25 text-[#93c5fd] border-[#0080ff]/45'
+                      : 'bg-[#1b2433] text-[#94a3b8] border-[#2b3648]'
+                  }`}
+                >
+                  Hunk {idx + 1} / {hunks.length}
+                </span>
+              </div>
             </div>
 
             {viewMode === 'unified' ? <UnifiedHunk hunk={hunk} /> : <SplitHunk hunk={hunk} />}

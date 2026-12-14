@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +72,8 @@ async function runTests() {
     autoCreateDefault: true,
     token: '',
     mongoUri: '',
+    flameApiUrl: '',
+    flameDashboardUrl: '',
   });
 
   await new Promise((resolve) => instance.server.listen(0, '127.0.0.1', resolve));
@@ -420,15 +423,28 @@ async function runTests() {
         const unauthRes = await fetch(`http://127.0.0.1:${authPort}/api/sessions`);
         assert.equal(unauthRes.status, 401);
 
-        // Files & Diffs endpoints must also reject unauthenticated requests with 401
+        // Files, Diffs, Search, VCS & Services endpoints must also reject unauthenticated requests with 401
         for (const ep of [
-          '/api/files/list',
-          '/api/files/read?path=/etc/hostname',
-          '/api/diffs/summary',
-          '/api/diffs/file?file=README.md',
+          { method: 'GET', path: '/api/services' },
+          { method: 'GET', path: '/api/files/list' },
+          { method: 'GET', path: '/api/files/read?path=/etc/hostname' },
+          { method: 'PUT', path: '/api/files/write' },
+          { method: 'POST', path: '/api/files/preview-diff' },
+          { method: 'GET', path: '/api/files/raw?path=/tmp/a.png' },
+          { method: 'GET', path: '/api/files/tail?path=/etc/hostname' },
+          { method: 'GET', path: '/api/search?q=test' },
+          { method: 'GET', path: '/api/diffs/summary' },
+          { method: 'GET', path: '/api/diffs/file?file=README.md' },
+          { method: 'GET', path: '/api/vcs/branches' },
+          { method: 'POST', path: '/api/vcs/commit' },
         ]) {
-          const r = await fetch(`http://127.0.0.1:${authPort}${ep}`);
-          assert.equal(r.status, 401, `Expected 401 on unauthenticated ${ep}`);
+          const r = await fetch(`http://127.0.0.1:${authPort}${ep.path}`, {
+            method: ep.method,
+            ...(ep.method !== 'GET'
+              ? { headers: { 'Content-Type': 'application/json' }, body: '{}' }
+              : {}),
+          });
+          assert.equal(r.status, 401, `Expected 401 on unauthenticated ${ep.method} ${ep.path}`);
         }
 
         // Protected API succeeds with Bearer header
@@ -507,18 +523,35 @@ async function runTests() {
       await test('Unauthenticated /api/system, /api/sessions, /api/tmux, /api/auth/passkeys, and WS all return 401', async () => {
         for (const ep of [
           '/api/system',
+          '/api/services',
           '/api/sessions',
           '/api/tmux',
           '/api/auth/passkeys',
           '/api/files/list',
           '/api/files/read?path=/etc/hostname',
+          '/api/files/raw?path=/tmp/a.png',
+          '/api/files/tail?path=/etc/hostname',
+          '/api/search?q=test',
           '/api/diffs/summary',
           '/api/diffs/file?file=README.md',
+          '/api/vcs/branches',
         ]) {
           const res = await fetch(`${pkBase}${ep}`);
           assert.equal(res.status, 401, `Expected 401 on GET ${ep}, got ${res.status}`);
           const body = await res.json();
           assert.equal(body.error, 'Authentication required');
+        }
+
+        for (const mut of [
+          { method: 'PUT', path: '/api/files/write' },
+          { method: 'POST', path: '/api/vcs/commit' },
+        ]) {
+          const res = await fetch(`${pkBase}${mut.path}`, {
+            method: mut.method,
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          assert.equal(res.status, 401, `Expected 401 on ${mut.method} ${mut.path}, got ${res.status}`);
         }
 
         const postSession = await fetch(`${pkBase}/api/sessions`, {
@@ -1498,6 +1531,587 @@ async function runTests() {
         }
       });
     }
+
+    // =========================================================================
+    // Flame Services Discovery (GET /api/services) Suite
+    // =========================================================================
+    console.log('\nRunning Flame Services Discovery tests');
+
+    await test('GET /api/services returns enabled: false when FLAME_API_URL is unset', async () => {
+      const res = await fetch(`${baseUrl}/api/services`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), {
+        enabled: false,
+        reachable: false,
+        dashboardUrl: null,
+        fetchedAt: null,
+        apps: [],
+      });
+    });
+
+    await test('GET /api/services merges Flame apps + status, orders by orderId, filters unsafe URLs, caches, supports ?refresh=1, and handles unreachable Flame gracefully', async () => {
+      let appsHits = 0;
+      let statusHits = 0;
+      let dynamicLatency = 42;
+
+      const mockFlame = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/api/apps') {
+          appsHits += 1;
+          res.end(
+            JSON.stringify([
+              {
+                id: 3,
+                name: 'Zebra Tool',
+                url: 'https://zebra.example.com',
+                description: 'Zebra service',
+                icon: 'box',
+                isPinned: true,
+                orderId: 5,
+              },
+              {
+                id: 1,
+                name: 'Home',
+                url: 'https://home.example.com',
+                description: 'Home dashboard',
+                icon: 'home',
+                isPinned: true,
+                orderId: 0,
+              },
+              {
+                id: 2,
+                name: 'Alpha Tool',
+                url: 'http://alpha.example.com:8080/panel',
+                description: 'Alpha service',
+                icon: 'server',
+                isPinned: false,
+                orderId: 5,
+              },
+              {
+                id: 99,
+                name: 'XSS Evil',
+                url: 'javascript:alert(1)',
+                description: 'Must be dropped',
+                icon: 'alert',
+                isPinned: true,
+                orderId: 1,
+              },
+              {
+                id: 100,
+                name: 'Data Evil',
+                url: 'data:text/html,<script>alert(1)</script>',
+                description: 'Must be dropped',
+                icon: 'alert',
+                isPinned: true,
+                orderId: 2,
+              },
+            ])
+          );
+          return;
+        }
+        if (req.url === '/api/status') {
+          statusHits += 1;
+          res.end(
+            JSON.stringify({
+              statuses: {
+                '1': { appId: 1, status: 'online', latencyMs: dynamicLatency },
+                '2': { appId: 2, status: 'degraded', latencyMs: 185.4 },
+                '3': { appId: 3, status: 'offline', latencyMs: null },
+              },
+            })
+          );
+          return;
+        }
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+      });
+
+      await new Promise((resolve) => mockFlame.listen(0, '127.0.0.1', resolve));
+      const flamePort = mockFlame.address().port;
+
+      const flameTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-flame-test-'));
+      const flameServer = createTerminalServer({
+        dataDir: flameTmpDir,
+        authRequired: false,
+        autoCreateDefault: false,
+        token: '',
+        mongoUri: '',
+        flameApiUrl: `http://127.0.0.1:${flamePort}`,
+        flameDashboardUrl: 'https://start.example.com/',
+        flameCacheTtlMs: 30_000,
+        flameTimeoutMs: 1500,
+      });
+
+      await new Promise((resolve) => flameServer.server.listen(0, '127.0.0.1', resolve));
+      const srvPort = flameServer.server.address().port;
+      const srvBase = `http://127.0.0.1:${srvPort}`;
+
+      try {
+        // First request fetches apps & status, filters unsafe schemes, sorts by orderId then name
+        const res1 = await fetch(`${srvBase}/api/services`);
+        assert.equal(res1.status, 200);
+        const body1 = await res1.json();
+        assert.equal(body1.enabled, true);
+        assert.equal(body1.reachable, true);
+        assert.equal(body1.dashboardUrl, 'https://start.example.com');
+        assert.equal(typeof body1.fetchedAt, 'string');
+        assert.equal(appsHits, 1);
+        assert.equal(statusHits, 1);
+
+        assert.deepEqual(
+          body1.apps.map((a) => ({
+            id: a.id,
+            name: a.name,
+            url: a.url,
+            orderId: a.orderId,
+            status: a.status,
+            latencyMs: a.latencyMs,
+          })),
+          [
+            {
+              id: '1',
+              name: 'Home',
+              url: 'https://home.example.com',
+              orderId: 0,
+              status: 'online',
+              latencyMs: 42,
+            },
+            {
+              id: '2',
+              name: 'Alpha Tool',
+              url: 'http://alpha.example.com:8080/panel',
+              orderId: 5,
+              status: 'degraded',
+              latencyMs: 185,
+            },
+            {
+              id: '3',
+              name: 'Zebra Tool',
+              url: 'https://zebra.example.com',
+              orderId: 5,
+              status: 'offline',
+              latencyMs: null,
+            },
+          ]
+        );
+
+        // Cached request does not re-hit mock Flame server
+        dynamicLatency = 99;
+        const res2 = await fetch(`${srvBase}/api/services`);
+        assert.equal(res2.status, 200);
+        const body2 = await res2.json();
+        assert.equal(appsHits, 1);
+        assert.equal(statusHits, 1);
+        assert.equal(body2.apps[0].latencyMs, 42);
+
+        // ?refresh=1 bypasses cache and picks up updated latency
+        const res3 = await fetch(`${srvBase}/api/services?refresh=1`);
+        assert.equal(res3.status, 200);
+        const body3 = await res3.json();
+        assert.equal(appsHits, 2);
+        assert.equal(statusHits, 2);
+        assert.equal(body3.apps[0].latencyMs, 99);
+
+        // Shut down mock Flame -> unreachable fallback returns 200 with reachable: false (never 500)
+        await new Promise((resolve) => mockFlame.close(resolve));
+        const res4 = await fetch(`${srvBase}/api/services?refresh=1`);
+        assert.equal(res4.status, 200);
+        const body4 = await res4.json();
+        assert.equal(body4.enabled, true);
+        assert.equal(body4.reachable, false);
+        assert.equal(body4.dashboardUrl, 'https://start.example.com');
+        assert.deepEqual(body4.apps, []);
+        assert.ok(typeof body4.error === 'string' && body4.error.length > 0);
+      } finally {
+        await flameServer.close();
+        try {
+          await new Promise((resolve) => mockFlame.close(resolve));
+        } catch {
+          // already closed
+        }
+        fs.rmSync(flameTmpDir, { recursive: true, force: true });
+      }
+    });
+
+    // =========================================================================
+    // File Actions, Workspace Search & Interactive VCS Actions Suite
+    // =========================================================================
+    console.log('\nRunning File Actions, Workspace Search & Interactive VCS tests');
+
+    await test('PUT /api/files/write enforces atomic save + expectedMtimeMs 409 conflict and POST /api/files/preview-diff returns hunks', async () => {
+      const edDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-edit-test-'));
+      try {
+        const target = path.join(edDir, 'config.ts');
+        fs.writeFileSync(target, 'export const port = 3000;\nexport const host = "localhost";\n');
+
+        // Read includes mtimeMs
+        const readRes = await fetch(`${baseUrl}/api/files/read?path=${encodeURIComponent(target)}`);
+        assert.equal(readRes.status, 200);
+        const readBody = await readRes.json();
+        assert.equal(typeof readBody.mtimeMs, 'number');
+
+        const updatedContent = 'export const port = 8080;\nexport const host = "localhost";\nexport const tls = true;\n';
+
+        // Pre-save diff preview
+        const previewRes = await fetch(`${baseUrl}/api/files/preview-diff`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: target, content: updatedContent }),
+        });
+        assert.equal(previewRes.status, 200);
+        const preview = await previewRes.json();
+        assert.equal(preview.additions, 2);
+        assert.equal(preview.deletions, 1);
+        assert.ok(Array.isArray(preview.hunks) && preview.hunks.length >= 1);
+
+        // Save with matching expectedMtimeMs succeeds
+        const saveRes = await fetch(`${baseUrl}/api/files/write`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: target,
+            content: updatedContent,
+            expectedMtimeMs: readBody.mtimeMs,
+          }),
+        });
+        assert.equal(saveRes.status, 200);
+        const saved = await saveRes.json();
+        assert.equal(saved.lineCount, 3);
+        assert.equal(typeof saved.mtimeMs, 'number');
+        assert.equal(fs.readFileSync(target, 'utf8'), updatedContent);
+
+        // Save with stale expectedMtimeMs triggers 409 Conflict with currentMtimeMs
+        const conflictRes = await fetch(`${baseUrl}/api/files/write`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: target,
+            content: 'overwrite attempt\n',
+            expectedMtimeMs: saved.mtimeMs - 5000,
+          }),
+        });
+        assert.equal(conflictRes.status, 409);
+        const conflictBody = await conflictRes.json();
+        assert.equal(typeof conflictBody.currentMtimeMs, 'number');
+        assert.equal(fs.readFileSync(target, 'utf8'), updatedContent);
+
+        // Force save (expectedMtimeMs omitted/null) succeeds
+        const forceRes = await fetch(`${baseUrl}/api/files/write`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: target, content: 'forced\n', expectedMtimeMs: null }),
+        });
+        assert.equal(forceRes.status, 200);
+        assert.equal(fs.readFileSync(target, 'utf8'), 'forced\n');
+      } finally {
+        fs.rmSync(edDir, { recursive: true, force: true });
+      }
+    });
+
+    await test('GET /api/files/raw serves images/SVGs with strict security headers and rejects unsupported extensions', async () => {
+      const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-raw-test-'));
+      try {
+        const svgPath = path.join(rawDir, 'icon.svg');
+        const pngPath = path.join(rawDir, 'pixel.png');
+        const txtPath = path.join(rawDir, 'note.txt');
+        fs.writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+        fs.writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+        fs.writeFileSync(txtPath, 'plain text');
+
+        const svgRes = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(svgPath)}`);
+        assert.equal(svgRes.status, 200);
+        assert.ok(svgRes.headers.get('content-type')?.includes('image/svg+xml'));
+        assert.equal(svgRes.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(svgRes.headers.get('cache-control'), 'no-store');
+        assert.equal(svgRes.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+
+        const pngRes = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(pngPath)}`);
+        assert.equal(pngRes.status, 200);
+        assert.ok(pngRes.headers.get('content-type')?.includes('image/png'));
+        assert.equal(pngRes.headers.get('x-content-type-options'), 'nosniff');
+
+        const txtRes = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(txtPath)}`);
+        assert.equal(txtRes.status, 400);
+
+        const missRes = await fetch(
+          `${baseUrl}/api/files/raw?path=${encodeURIComponent(path.join(rawDir, 'missing.png'))}`
+        );
+        assert.equal(missRes.status, 404);
+      } finally {
+        fs.rmSync(rawDir, { recursive: true, force: true });
+      }
+    });
+
+    await test('GET /api/files/tail supports initial tail, incremental offset reads, truncation reset, and rejects binary files', async () => {
+      const tailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-tail-test-'));
+      try {
+        const logPath = path.join(tailDir, 'app.log');
+        const binPath = path.join(tailDir, 'bin.log');
+        fs.writeFileSync(logPath, 'line1\nline2\nline3\nline4\n');
+        fs.writeFileSync(binPath, Buffer.from([0x41, 0x00, 0x42, 0x0a]));
+
+        // Initial load trimmed to last 2 lines
+        const t1 = await (
+          await fetch(`${baseUrl}/api/files/tail?path=${encodeURIComponent(logPath)}&lines=2`)
+        ).json();
+        assert.equal(t1.reset, true);
+        assert.equal(t1.chunk, 'line3\nline4\n');
+        assert.equal(t1.offset, t1.size);
+
+        // No new bytes -> empty chunk, reset: false
+        const t2 = await (
+          await fetch(`${baseUrl}/api/files/tail?path=${encodeURIComponent(logPath)}&offset=${t1.offset}`)
+        ).json();
+        assert.equal(t2.reset, false);
+        assert.equal(t2.chunk, '');
+        assert.equal(t2.offset, t1.offset);
+
+        // Append -> incremental chunk only
+        fs.appendFileSync(logPath, 'line5\nline6\n');
+        const t3 = await (
+          await fetch(`${baseUrl}/api/files/tail?path=${encodeURIComponent(logPath)}&offset=${t2.offset}`)
+        ).json();
+        assert.equal(t3.reset, false);
+        assert.equal(t3.chunk, 'line5\nline6\n');
+        assert.ok(t3.offset > t2.offset);
+
+        // Truncate/rotate -> resets with reset: true
+        fs.writeFileSync(logPath, 'rotated\n');
+        const t4 = await (
+          await fetch(`${baseUrl}/api/files/tail?path=${encodeURIComponent(logPath)}&offset=${t3.offset}`)
+        ).json();
+        assert.equal(t4.reset, true);
+        assert.equal(t4.chunk, 'rotated\n');
+        assert.equal(t4.offset, t4.size);
+
+        // Binary file rejected with 400 + isBinary: true
+        const binRes = await fetch(`${baseUrl}/api/files/tail?path=${encodeURIComponent(binPath)}`);
+        assert.equal(binRes.status, 400);
+        const binBody = await binRes.json();
+        assert.equal(binBody.isBinary, true);
+      } finally {
+        fs.rmSync(tailDir, { recursive: true, force: true });
+      }
+    });
+
+    await test('GET /api/search finds plain, regex, case-sensitive, and glob-filtered matches', async () => {
+      const searchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-search-test-'));
+      try {
+        fs.mkdirSync(path.join(searchDir, 'src'), { recursive: true });
+        fs.mkdirSync(path.join(searchDir, 'node_modules/pkg'), { recursive: true });
+        fs.writeFileSync(path.join(searchDir, 'src/alpha.ts'), 'const Needle = 42;\nconst other = 1;\n');
+        fs.writeFileSync(path.join(searchDir, 'src/beta.md'), 'needle in markdown 123\n');
+        fs.writeFileSync(path.join(searchDir, 'node_modules/pkg/ignored.ts'), 'needle should be skipped\n');
+
+        // Plain case-insensitive search skips node_modules
+        const s1Res = await fetch(
+          `${baseUrl}/api/search?path=${encodeURIComponent(searchDir)}&q=needle`
+        );
+        assert.equal(s1Res.status, 200);
+        const s1 = await s1Res.json();
+        assert.equal(s1.totalMatches, 2);
+        assert.ok(['rg', 'node'].includes(s1.engine));
+        assert.ok(!s1.results.some((r) => r.relativePath.includes('node_modules')));
+
+        // Case-sensitive search matches only Needle in alpha.ts
+        const s2 = await (
+          await fetch(
+            `${baseUrl}/api/search?path=${encodeURIComponent(searchDir)}&q=Needle&caseSensitive=true`
+          )
+        ).json();
+        assert.equal(s2.totalMatches, 1);
+        assert.equal(s2.results[0].relativePath, 'src/alpha.ts');
+
+        // Regex + glob filter
+        const s3 = await (
+          await fetch(
+            `${baseUrl}/api/search?path=${encodeURIComponent(searchDir)}&q=${encodeURIComponent('markdown\\s+\\d+')}&regex=true&glob=${encodeURIComponent('*.md')}`
+          )
+        ).json();
+        assert.equal(s3.totalMatches, 1);
+        assert.equal(s3.results[0].relativePath, 'src/beta.md');
+      } finally {
+        fs.rmSync(searchDir, { recursive: true, force: true });
+      }
+    });
+
+    await test('Interactive Git actions support stage, unstage, hunk stage/unstage, discard, branch switch/create, commit, and safe pull/push errors', async () => {
+      const vcsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-vcs-test-'));
+      const git = (args) =>
+        execFileSync('git', args, {
+          cwd: vcsDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: 'Test User',
+            GIT_AUTHOR_EMAIL: 'test@example.com',
+            GIT_COMMITTER_NAME: 'Test User',
+            GIT_COMMITTER_EMAIL: 'test@example.com',
+          },
+        }).trim();
+
+      const postJson = async (endpoint, body) => {
+        const res = await fetch(`${baseUrl}${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        return { status: res.status, body: await res.json() };
+      };
+
+      try {
+        git(['init', '-b', 'main']);
+        git(['config', 'user.name', 'Test User']);
+        git(['config', 'user.email', 'test@example.com']);
+
+        const initialLines = Array.from({ length: 20 }, (_, i) => `line-${i + 1}`).join('\n') + '\n';
+        fs.writeFileSync(path.join(vcsDir, 'multi.txt'), initialLines);
+        fs.writeFileSync(path.join(vcsDir, 'other.txt'), 'hello\n');
+        git(['add', '.']);
+        git(['commit', '-m', 'init repo']);
+
+        // Branches & capabilities
+        const brRes = await fetch(`${baseUrl}/api/vcs/branches?path=${encodeURIComponent(vcsDir)}`);
+        assert.equal(brRes.status, 200);
+        const brBody = await brRes.json();
+        assert.equal(brBody.vcs, 'git');
+        assert.equal(brBody.current, 'main');
+        assert.equal(brBody.capabilities.canStage, true);
+        assert.equal(brBody.capabilities.canCommit, true);
+        assert.ok(brBody.branches.some((b) => b.name === 'main' && b.isCurrent));
+
+        // Modify other.txt -> stage & unstage + verify diff scope
+        fs.writeFileSync(path.join(vcsDir, 'other.txt'), 'hello modified\n');
+        const stg = await postJson('/api/vcs/stage', { path: vcsDir, file: 'other.txt' });
+        assert.equal(stg.status, 200);
+        assert.equal(stg.body.staged, true);
+
+        const stagedDiff = await (
+          await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(vcsDir)}&file=other.txt&scope=staged`
+          )
+        ).json();
+        assert.equal(stagedDiff.additions, 1);
+        const unstagedAfterStage = await (
+          await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(vcsDir)}&file=other.txt&scope=unstaged`
+          )
+        ).json();
+        assert.equal(unstagedAfterStage.hunks.length, 0);
+
+        const unstg = await postJson('/api/vcs/unstage', { path: vcsDir, file: 'other.txt' });
+        assert.equal(unstg.status, 200);
+        assert.equal(unstg.body.staged, false);
+
+        // Two-hunk edit on multi.txt -> stage only first hunk via /api/vcs/hunk
+        const editedLines = initialLines
+          .replace('line-2\n', 'line-2-changed\n')
+          .replace('line-18\n', 'line-18-changed\n');
+        fs.writeFileSync(path.join(vcsDir, 'multi.txt'), editedLines);
+
+        const fullUnstaged = await (
+          await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(vcsDir)}&file=multi.txt&scope=unstaged`
+          )
+        ).json();
+        assert.equal(fullUnstaged.hunks.length, 2);
+
+        const h0 = fullUnstaged.hunks[0];
+        const hunkLines = h0.lines
+          .map((l) => {
+            if (l.type === 'add') return `+${l.content}`;
+            if (l.type === 'del') return `-${l.content}`;
+            if (l.type === 'context') return ` ${l.content}`;
+            return l.content;
+          })
+          .join('\n');
+        const patch = `--- a/multi.txt\n+++ b/multi.txt\n${h0.header}\n${hunkLines}\n`;
+
+        const stageHunk = await postJson('/api/vcs/hunk', {
+          path: vcsDir,
+          file: 'multi.txt',
+          patch,
+          mode: 'stage',
+        });
+        assert.equal(stageHunk.status, 200);
+
+        const multiStaged = await (
+          await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(vcsDir)}&file=multi.txt&scope=staged`
+          )
+        ).json();
+        const multiUnstaged = await (
+          await fetch(
+            `${baseUrl}/api/diffs/file?path=${encodeURIComponent(vcsDir)}&file=multi.txt&scope=unstaged`
+          )
+        ).json();
+        assert.equal(multiStaged.hunks.length, 1);
+        assert.equal(multiUnstaged.hunks.length, 1);
+
+        // Discard modified tracked file and untracked file
+        fs.writeFileSync(path.join(vcsDir, 'temp-untracked.txt'), 'delete me\n');
+        assert.equal(
+          (await postJson('/api/vcs/discard', { path: vcsDir, file: 'temp-untracked.txt' })).status,
+          200
+        );
+        assert.equal(fs.existsSync(path.join(vcsDir, 'temp-untracked.txt')), false);
+
+        assert.equal(
+          (await postJson('/api/vcs/discard', { path: vcsDir, file: 'other.txt' })).status,
+          200
+        );
+        assert.equal(fs.readFileSync(path.join(vcsDir, 'other.txt'), 'utf8'), 'hello\n');
+
+        // Create & switch branch, plus reject invalid branch names
+        const badBranch = await postJson('/api/vcs/branch', {
+          path: vcsDir,
+          name: '--exec=id',
+          create: true,
+        });
+        assert.equal(badBranch.status, 400);
+
+        const createdBranch = await postJson('/api/vcs/branch', {
+          path: vcsDir,
+          name: 'feat/test-branch',
+          create: true,
+        });
+        assert.equal(createdBranch.status, 200);
+        assert.equal(createdBranch.body.branch, 'feat/test-branch');
+
+        // Commit changes with stageAll
+        const committed = await postJson('/api/vcs/commit', {
+          path: vcsDir,
+          message: 'feat: apply multi edit',
+          stageAll: true,
+        });
+        assert.equal(committed.status, 200);
+        assert.ok(committed.body.commit);
+
+        const afterSum = await (
+          await fetch(`${baseUrl}/api/diffs/summary?path=${encodeURIComponent(vcsDir)}`)
+        ).json();
+        assert.equal(afterSum.branch, 'feat/test-branch');
+        assert.equal(afterSum.commits[0].message, 'feat: apply multi edit');
+        assert.equal(afterSum.files.length, 0);
+
+        // Pull/Push with no remote configured fail cleanly with 400 (never 500 or shell injection)
+        const pullRes = await postJson('/api/vcs/pull', { path: vcsDir });
+        assert.equal(pullRes.status, 400);
+        assert.ok(typeof pullRes.body.error === 'string' && pullRes.body.error.length > 0);
+
+        const pushBadBranch = await postJson('/api/vcs/push', {
+          path: vcsDir,
+          branch: 'main;echo pwned',
+        });
+        assert.equal(pushBadBranch.status, 400);
+
+        const pushRes = await postJson('/api/vcs/push', { path: vcsDir, branch: 'feat/test-branch' });
+        assert.equal(pushRes.status, 400);
+        assert.ok(typeof pushRes.body.error === 'string' && pushRes.body.error.length > 0);
+      } finally {
+        fs.rmSync(vcsDir, { recursive: true, force: true });
+      }
+    });
 
     console.log(`\nAll ${passed} backend tests passed!`);
   } finally {

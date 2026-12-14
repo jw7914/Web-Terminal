@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CornerLeftUp,
   Search,
@@ -17,7 +17,14 @@ import {
   AlertCircle,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
+  Code2,
+  Radio,
+  Image as ImageIcon,
+  ZoomIn,
+  Minimize2,
 } from 'lucide-react';
+import { api, ApiError } from '../../api';
 import type {
   DiffFileSummary,
   FileEntry,
@@ -31,6 +38,22 @@ import {
   renderFileIcon,
   renderHighlightedLine,
 } from './fileUiHelpers';
+import { InlineCodeEditor } from './InlineCodeEditor';
+import { MarkdownPreview } from './MarkdownPreview';
+import { LogTailViewer } from './LogTailViewer';
+
+type FileViewMode = 'source' | 'edit' | 'preview' | 'tail';
+
+const RASTER_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
+const MARKDOWN_EXTS = new Set(['md', 'mdx', 'markdown']);
+
+function getNormalizedExt(file: FileReadResponse | null): string {
+  if (!file) return '';
+  const fromExt = (file.ext || '').trim().toLowerCase().replace(/^\./, '');
+  if (fromExt) return fromExt;
+  const idx = file.name.lastIndexOf('.');
+  return idx > 0 ? file.name.slice(idx + 1).toLowerCase() : '';
+}
 
 interface FilesBrowserViewProps {
   isSplitMode?: boolean;
@@ -47,6 +70,8 @@ interface FilesBrowserViewProps {
   fileError: string | null;
   onSelectFile: (entry: FileEntry) => void;
   onRetryFile: () => void;
+  onFileSaved?: (savedPath: string, content: string, meta: { size: number; mtime: string | number; mtimeMs: number; lineCount: number }) => void;
+  highlightLine?: { path: string; line: number; seq: number } | null;
   changedFilesByRelPath: Map<string, DiffFileSummary>;
   changedFilesCount: number;
   onOpenDiffs: (relPath?: string) => void;
@@ -67,6 +92,8 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
   fileError,
   onSelectFile,
   onRetryFile,
+  onFileSaved,
+  highlightLine = null,
   changedFilesByRelPath,
   changedFilesCount,
   onOpenDiffs,
@@ -76,6 +103,124 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
   const [copiedContent, setCopiedContent] = useState(false);
   const [wrapLines, setWrapLines] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  // Viewer mode & editor/image states
+  const [viewMode, setViewMode] = useState<FileViewMode>('source');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] = useState(false);
+  const [imageZoomActual, setImageZoomActual] = useState(false);
+  const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
+  const [imageLoadError, setImageLoadError] = useState(false);
+
+  const lineRowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
+
+  const fileExt = useMemo(() => getNormalizedExt(fileData), [fileData]);
+  const isRasterImage = RASTER_IMAGE_EXTS.has(fileExt);
+  const isSvg = fileExt === 'svg';
+  const isImagePreviewable = isRasterImage || isSvg;
+  const isMarkdown = MARKDOWN_EXTS.has(fileExt);
+  const isLogFile = fileExt === 'log';
+  const canEdit = Boolean(fileData && !fileData.isBinary && !fileData.truncated && !isRasterImage);
+  const canTail = Boolean(fileData && !fileData.isBinary && !isRasterImage);
+
+  // Choose smart default view mode whenever the opened file changes
+  const lastOpenedPathRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!fileData?.path) return;
+    if (lastOpenedPathRef.current === fileData.path) return;
+    lastOpenedPathRef.current = fileData.path;
+
+    setSaveError(null);
+    setSaveConflict(false);
+    setImageZoomActual(false);
+    setImageDims(null);
+    setImageLoadError(false);
+
+    const jumpedHere = Boolean(highlightLine && highlightLine.path === fileData.path);
+    if (isRasterImage) {
+      setViewMode('preview');
+    } else if (jumpedHere) {
+      setViewMode('source');
+    } else if (isSvg || isMarkdown) {
+      setViewMode('preview');
+    } else if (isLogFile && !fileData.isBinary) {
+      setViewMode('tail');
+    } else {
+      setViewMode('source');
+    }
+  }, [fileData?.path, fileData?.isBinary, isRasterImage, isSvg, isMarkdown, isLogFile, highlightLine]);
+
+  // When a search result jumps to a line in the currently loaded file, force Source mode and scroll to line
+  useEffect(() => {
+    if (!highlightLine || !fileData?.path || highlightLine.path !== fileData.path) return;
+    if (!isRasterImage && !fileData.isBinary) {
+      setViewMode('source');
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const row = lineRowRefs.current[highlightLine.line];
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [highlightLine, fileData?.path, fileData?.isBinary, isRasterImage]);
+
+  const handleSaveFile = useCallback(
+    async (nextContent: string, expectedMtimeMs: number | null) => {
+      if (!fileData?.path) return;
+      setSaving(true);
+      setSaveError(null);
+      setSaveConflict(false);
+      try {
+        const res = await api.writeFile(fileData.path, nextContent, expectedMtimeMs);
+        onFileSaved?.(fileData.path, nextContent, {
+          size: res.size,
+          mtime: res.mtime,
+          mtimeMs: res.mtimeMs,
+          lineCount: res.lineCount,
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          setSaveConflict(true);
+          setSaveError(
+            err.message || 'File was modified on disk since you opened it (409 Conflict).'
+          );
+        } else {
+          setSaveError(err instanceof Error ? err.message : 'Failed to save file');
+        }
+      } finally {
+        setSaving(false);
+      }
+    },
+    [fileData?.path, onFileSaved]
+  );
+
+  const handlePreviewUnsavedDiff = useCallback(
+    async (nextContent: string) => {
+      if (!fileData?.path) {
+        return { additions: 0, deletions: 0, hunks: [], rawDiff: '' };
+      }
+      return api.previewFileDiff(fileData.path, nextContent);
+    },
+    [fileData?.path]
+  );
+
+  const handleFetchTail = useCallback(
+    (offset: number | null) => {
+      if (!fileData?.path) {
+        return Promise.resolve({
+          size: 0,
+          offset: 0,
+          reset: false,
+          truncated: false,
+          chunk: '',
+        });
+      }
+      return api.tailFile(fileData.path, offset, 300);
+    },
+    [fileData?.path]
+  );
 
   const filteredEntries = useMemo(() => {
     const list = dirData?.entries ?? [];
@@ -449,9 +594,17 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                     <span className="px-1.5 py-0.5 rounded bg-[#0b1017] border border-[#2d3540] text-[10.5px] font-mono uppercase text-[#60a5fa]">
                       {fileData.language || 'text'}
                     </span>
-                    {!fileData.isBinary && (
+                    {!fileData.isBinary && !isRasterImage && (
                       <span className="text-[11px] font-mono text-[#94a3b8]">
                         {fileData.lineCount.toLocaleString()} lines
+                      </span>
+                    )}
+                    {isImagePreviewable && imageDims && (
+                      <span
+                        data-testid="image-preview-dims"
+                        className="text-[11px] font-mono text-[#93c5fd]"
+                      >
+                        {imageDims.w}×{imageDims.h}
                       </span>
                     )}
                     <span className="text-[11px] font-mono text-[#94a3b8]">
@@ -468,7 +621,126 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
               </div>
 
               {/* Actions */}
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                {/* Mode Switcher: Preview / Tail / Source / Edit */}
+                {!isRasterImage && !fileData.isBinary && (
+                  <div
+                    role="group"
+                    aria-label="File view mode"
+                    data-testid="file-view-mode-switcher"
+                    className="inline-flex items-center rounded-md bg-[#0b1017] border border-[#2d3540] p-0.5"
+                  >
+                    {(isMarkdown || isSvg) && (
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('preview')}
+                        data-testid="file-mode-preview-btn"
+                        aria-pressed={viewMode === 'preview'}
+                        className={`h-6 px-2 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                          viewMode === 'preview'
+                            ? 'bg-[#0069ff] text-white shadow-sm'
+                            : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                        }`}
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>Preview</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('source')}
+                      data-testid="file-mode-source-btn"
+                      aria-pressed={viewMode === 'source'}
+                      className={`h-6 px-2 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                        viewMode === 'source'
+                          ? 'bg-[#0069ff] text-white shadow-sm'
+                          : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                      }`}
+                    >
+                      <Code2 className="w-3 h-3" />
+                      <span>Source</span>
+                    </button>
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSaveError(null);
+                          setSaveConflict(false);
+                          setViewMode('edit');
+                        }}
+                        data-testid="file-mode-edit-btn"
+                        aria-pressed={viewMode === 'edit'}
+                        title="Edit file inline"
+                        className={`h-6 px-2 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                          viewMode === 'edit'
+                            ? 'bg-[#0069ff] text-white shadow-sm'
+                            : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                        }`}
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+
+                    {canTail && (
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('tail')}
+                        data-testid="file-mode-tail-btn"
+                        aria-pressed={viewMode === 'tail'}
+                        title="Live tail -f stream"
+                        className={`h-6 px-2 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                          viewMode === 'tail'
+                            ? 'bg-[#0069ff] text-white shadow-sm'
+                            : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                        }`}
+                      >
+                        <Radio className="w-3 h-3" />
+                        <span>Tail</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {isImagePreviewable && viewMode === 'preview' && (
+                  <div
+                    role="group"
+                    aria-label="Image zoom"
+                    className="inline-flex items-center rounded-md bg-[#0b1017] border border-[#2d3540] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setImageZoomActual(false)}
+                      data-testid="image-zoom-fit-btn"
+                      aria-pressed={!imageZoomActual}
+                      className={`h-6 px-2 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                        !imageZoomActual
+                          ? 'bg-[#0069ff] text-white'
+                          : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                      }`}
+                    >
+                      <Minimize2 className="w-3 h-3" />
+                      <span>Fit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImageZoomActual(true)}
+                      data-testid="image-zoom-100-btn"
+                      aria-pressed={imageZoomActual}
+                      className={`h-6 px-2 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                        imageZoomActual
+                          ? 'bg-[#0069ff] text-white'
+                          : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                      }`}
+                    >
+                      <ZoomIn className="w-3 h-3" />
+                      <span>100%</span>
+                    </button>
+                  </div>
+                )}
+
                 {selectedFileDiffMeta && selectedFileRelPath && (
                   <button
                     type="button"
@@ -481,7 +753,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                   </button>
                 )}
 
-                {!fileData.isBinary && (
+                {!fileData.isBinary && viewMode === 'source' && (
                   <button
                     type="button"
                     onClick={() => setWrapLines((v) => !v)}
@@ -513,7 +785,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                   </span>
                 </button>
 
-                {!fileData.isBinary && (
+                {!fileData.isBinary && !isRasterImage && (
                   <button
                     type="button"
                     onClick={() => void handleCopyContent()}
@@ -535,7 +807,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
             </div>
 
             {/* Truncation Notice */}
-            {fileData.truncated && (
+            {fileData.truncated && !isRasterImage && (
               <div
                 data-testid="file-truncated-banner"
                 className="px-3.5 py-1.5 bg-amber-500/10 border-b border-amber-500/30 text-amber-200 text-[11.5px] flex items-center gap-2 shrink-0"
@@ -543,13 +815,43 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>
                   Large file ({formatBytes(fileData.size)}): preview truncated to keep the browser
-                  responsive.
+                  responsive (inline editing disabled).
                 </span>
               </div>
             )}
 
-            {/* Binary or Text Body */}
-            {fileData.isBinary ? (
+            {/* Viewer Body: Image Preview / Markdown Preview / Inline Editor / Live Tail / Binary / Source */}
+            {isImagePreviewable && viewMode === 'preview' ? (
+              <div
+                data-testid="file-image-preview"
+                className="flex-1 overflow-auto dark-scroll flex items-center justify-center p-6 bg-[#0b1017] bg-[radial-gradient(#263042_1px,transparent_1px)] [background-size:16px_16px]"
+              >
+                {imageLoadError ? (
+                  <div className="flex flex-col items-center gap-2 text-center text-[#94a3b8]">
+                    <ImageIcon className="w-8 h-8 text-amber-400" />
+                    <p className="text-[13px] font-medium text-[#f1f5f9]">
+                      Unable to render image preview
+                    </p>
+                    <p className="text-[11.5px] text-[#64748b]">{fileData.name}</p>
+                  </div>
+                ) : (
+                  <img
+                    src={api.getRawFileUrl(fileData.path)}
+                    alt={fileData.name}
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                        setImageDims({ w: img.naturalWidth, h: img.naturalHeight });
+                      }
+                    }}
+                    onError={() => setImageLoadError(true)}
+                    className={`rounded-md shadow-xl shadow-black/50 border border-[#263042] ${
+                      imageZoomActual ? 'max-w-none' : 'max-w-full max-h-full object-contain'
+                    }`}
+                  />
+                )}
+              </div>
+            ) : fileData.isBinary ? (
               <div
                 data-testid="file-binary-notice"
                 className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-3 text-[#94a3b8]"
@@ -565,6 +867,27 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                   </p>
                 </div>
               </div>
+            ) : viewMode === 'edit' && canEdit ? (
+              <InlineCodeEditor
+                filePath={fileData.path}
+                initialContent={fileData.content}
+                initialMtimeMs={fileData.mtimeMs ?? null}
+                language={fileData.language}
+                saving={saving}
+                saveError={saveError}
+                isConflict={saveConflict}
+                onSave={handleSaveFile}
+                onPreviewDiff={handlePreviewUnsavedDiff}
+                onClose={() => {
+                  setSaveError(null);
+                  setSaveConflict(false);
+                  setViewMode(isMarkdown || isSvg ? 'preview' : isLogFile ? 'tail' : 'source');
+                }}
+              />
+            ) : viewMode === 'preview' && isMarkdown ? (
+              <MarkdownPreview content={fileData.content} filePath={fileData.path} />
+            ) : viewMode === 'tail' && canTail ? (
+              <LogTailViewer filePath={fileData.path} fetchTail={handleFetchTail} />
             ) : codeLines.length === 0 ? (
               <div className="flex-1 flex items-center justify-center text-[12.5px] text-[#64748b] italic">
                 Empty file (0 bytes)
@@ -576,22 +899,46 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
               >
                 <table className="w-full border-collapse">
                   <tbody>
-                    {codeLines.map((line, i) => (
-                      <tr key={i} className="hover:bg-white/[0.03]">
-                        <td className="w-[1%] min-w-[48px] select-none text-right pr-3 pl-3 text-[11px] text-[#4b586e] bg-[#0e141d] border-r border-[#1b2330] align-top tabular-nums sticky left-0">
-                          {i + 1}
-                        </td>
-                        <td
-                          className={`pl-3.5 pr-4 text-[#e2e8f0] align-top ${
-                            wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
-                          }`}
+                    {codeLines.map((line, i) => {
+                      const lineNum = i + 1;
+                      const isHighlightedLine =
+                        highlightLine !== null &&
+                        highlightLine.path === fileData.path &&
+                        highlightLine.line === lineNum;
+                      return (
+                        <tr
+                          key={i}
+                          ref={(el) => {
+                            lineRowRefs.current[lineNum] = el;
+                          }}
+                          data-highlighted={isHighlightedLine ? 'true' : undefined}
+                          className={
+                            isHighlightedLine
+                              ? 'bg-[#0069ff]/25 ring-1 ring-inset ring-[#0080ff]/55'
+                              : 'hover:bg-white/[0.03]'
+                          }
                         >
-                          {shouldHighlight
-                            ? renderHighlightedLine(line, fileData.language)
-                            : line || ' '}
-                        </td>
-                      </tr>
-                    ))}
+                          <td
+                            className={`w-[1%] min-w-[48px] select-none text-right pr-3 pl-3 text-[11px] border-r border-[#1b2330] align-top tabular-nums sticky left-0 ${
+                              isHighlightedLine
+                                ? 'bg-[#0069ff]/35 text-[#93c5fd] font-semibold'
+                                : 'text-[#4b586e] bg-[#0e141d]'
+                            }`}
+                          >
+                            {lineNum}
+                          </td>
+                          <td
+                            className={`pl-3.5 pr-4 text-[#e2e8f0] align-top ${
+                              wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
+                            }`}
+                          >
+                            {shouldHighlight
+                              ? renderHighlightedLine(line, fileData.language)
+                              : line || ' '}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

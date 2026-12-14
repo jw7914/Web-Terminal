@@ -308,6 +308,7 @@ export async function readFileContent(requestedPath, { maxBytes = DEFAULT_MAX_FI
   const ext = path.extname(name).toLowerCase();
   const language = inferLanguage(name);
   const mtime = st.mtime.toISOString();
+  const mtimeMs = Math.floor(st.mtimeMs);
   const size = st.size;
 
   const bytesToRead = Math.min(size, effectiveMax);
@@ -338,6 +339,7 @@ export async function readFileContent(requestedPath, { maxBytes = DEFAULT_MAX_FI
       name,
       size,
       mtime,
+      mtimeMs,
       ext,
       language,
       isBinary: true,
@@ -356,6 +358,7 @@ export async function readFileContent(requestedPath, { maxBytes = DEFAULT_MAX_FI
     name,
     size,
     mtime,
+    mtimeMs,
     ext,
     language,
     isBinary: false,
@@ -1155,13 +1158,18 @@ async function synthesizeUntrackedFileDiff(repoRoot, relPosix, absPath) {
   };
 }
 
-export async function getFileDiff(requestedPath, { file, ref = '', context = 3 } = {}) {
+export async function getFileDiff(requestedPath, { file, ref = '', context = 3, scope = 'all' } = {}) {
   const resolved = resolveUserPath(requestedPath, { defaultToHome: true });
   const validatedRef = validateRef(ref);
   const clampedContext = Math.max(
     0,
     Math.min(20, Number.isFinite(Number(context)) ? Math.floor(Number(context)) : 3)
   );
+  const normalizedScope =
+    scope === undefined || scope === null || scope === '' ? 'all' : String(scope).trim().toLowerCase();
+  if (!['all', 'staged', 'unstaged'].includes(normalizedScope)) {
+    throw createHttpError(400, `Invalid diff scope: ${scope}`);
+  }
 
   let st;
   try {
@@ -1284,6 +1292,21 @@ export async function getFileDiff(requestedPath, { file, ref = '', context = 3 }
     const statusEntry = statusEntries.find((e) => e.path === relPosix) || null;
 
     if (statusEntry?.status === '?') {
+      if (normalizedScope === 'staged') {
+        return {
+          repoRoot,
+          vcs: 'git',
+          file: relPosix,
+          ref: null,
+          status: '?',
+          isBinary: false,
+          truncated: false,
+          additions: 0,
+          deletions: 0,
+          rawDiff: '',
+          hunks: [],
+        };
+      }
       const synth = await synthesizeUntrackedFileDiff(repoRoot, relPosix, absPath);
       return {
         repoRoot,
@@ -1300,9 +1323,16 @@ export async function getFileDiff(requestedPath, { file, ref = '', context = 3 }
       pathSpecs = [statusEntry.oldPath, relPosix];
     }
 
-    const diffArgs = headSha
-      ? ['diff', 'HEAD', '-M', `-U${clampedContext}`, '--', ...pathSpecs]
-      : ['diff', '--cached', '-M', `-U${clampedContext}`, '--', ...pathSpecs];
+    let diffArgs;
+    if (normalizedScope === 'staged') {
+      diffArgs = ['diff', '--cached', '-M', `-U${clampedContext}`, '--', ...pathSpecs];
+    } else if (normalizedScope === 'unstaged') {
+      diffArgs = ['diff', '-M', `-U${clampedContext}`, '--', ...pathSpecs];
+    } else {
+      diffArgs = headSha
+        ? ['diff', 'HEAD', '-M', `-U${clampedContext}`, '--', ...pathSpecs]
+        : ['diff', '--cached', '-M', `-U${clampedContext}`, '--', ...pathSpecs];
+    }
 
     let rawDiff = '';
     let truncated = false;

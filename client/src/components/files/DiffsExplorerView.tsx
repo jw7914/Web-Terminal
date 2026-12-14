@@ -20,10 +20,25 @@ import {
   FolderOpen,
   PanelLeftClose,
   PanelLeftOpen,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Plus,
+  Minus,
+  RotateCcw,
+  GitCommitHorizontal,
+  Loader2,
 } from 'lucide-react';
-import type { DiffSummaryResponse, FileDiffResponse } from '../../types';
+import { api } from '../../api';
+import type {
+  DiffHunk,
+  DiffScope,
+  DiffSummaryResponse,
+  FileDiffResponse,
+  VcsBranchesResponse,
+  VcsHunkMode,
+} from '../../types';
 import { copyTextToClipboard } from '../../utils/format';
-import { DiffHunkViewer, type DiffViewMode } from './DiffHunkViewer';
+import { buildHunkPatch, DiffHunkViewer, type DiffViewMode } from './DiffHunkViewer';
 import {
   formatShortDate,
   getStatusBadgeMeta,
@@ -38,9 +53,13 @@ interface DiffsExplorerViewProps {
   summary: DiffSummaryResponse | null;
   summaryLoading: boolean;
   summaryError: string | null;
+  branchesData: VcsBranchesResponse | null;
+  diffScope: DiffScope;
+  onChangeDiffScope: (scope: DiffScope) => void;
   selectedRef: string;
   onSelectRef: (ref: string) => void;
   onRefreshSummary: () => void;
+  onRefreshAllVcs: () => Promise<void> | void;
   selectedFile: string | null;
   onSelectFile: (file: string | null) => void;
   fileDiff: FileDiffResponse | null;
@@ -67,9 +86,13 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
   summary,
   summaryLoading,
   summaryError,
+  branchesData,
+  diffScope,
+  onChangeDiffScope,
   selectedRef,
   onSelectRef,
   onRefreshSummary,
+  onRefreshAllVcs,
   selectedFile,
   onSelectFile,
   fileDiff,
@@ -85,8 +108,69 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
   const [copiedDiff, setCopiedDiff] = useState(false);
   const [filesListCollapsed, setFilesListCollapsed] = useState(false);
 
+  // Interactive VCS UI states
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [newBranchName, setNewBranchName] = useState('');
+  const [branchBusy, setBranchBusy] = useState(false);
+  const [pullBusy, setPullBusy] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+
+  const [commitBoxOpen, setCommitBoxOpen] = useState(true);
+  const [commitMessage, setCommitMessage] = useState('');
+  const [stageAllOnCommit, setStageAllOnCommit] = useState(false);
+  const [commitBusy, setCommitBusy] = useState(false);
+
+  const [busyFilePath, setBusyFilePath] = useState<string | null>(null);
+  const [confirmDiscardFile, setConfirmDiscardFile] = useState<string | null>(null);
+  const [busyHunkIndex, setBusyHunkIndex] = useState<number | null>(null);
+
+  const [vcsNotice, setVcsNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([]);
   const diffScrollRef = useRef<HTMLDivElement>(null);
+  const branchMenuRef = useRef<HTMLDivElement>(null);
+
+  const isWorkingMode = selectedRef === '';
+  const repoRoot = summary?.repoRoot || branchesData?.repoRoot || null;
+  const capabilities = branchesData?.capabilities ?? {
+    canStage: false,
+    canDiscard: false,
+    canBranch: false,
+    canCommit: false,
+    canPull: false,
+    canPush: false,
+  };
+  const currentBranch = branchesData?.current || summary?.branch || null;
+  const localBranches = useMemo(
+    () => (branchesData?.branches ?? []).filter((b) => !b.isRemote),
+    [branchesData?.branches]
+  );
+  const remoteBranches = useMemo(
+    () => (branchesData?.branches ?? []).filter((b) => b.isRemote),
+    [branchesData?.branches]
+  );
+
+  // Close branch menu on click outside
+  useEffect(() => {
+    if (!branchMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (branchMenuRef.current && !branchMenuRef.current.contains(e.target as Node)) {
+        setBranchMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [branchMenuOpen]);
+
+  // Auto-dismiss success notices after 5s
+  useEffect(() => {
+    if (!vcsNotice || vcsNotice.type !== 'success') return;
+    const timer = window.setTimeout(() => setVcsNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [vcsNotice]);
 
   const files = summary?.files ?? [];
 
@@ -217,8 +301,167 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
     }
   };
 
+  // Interactive VCS action handlers
+  const handleSwitchOrCreateBranch = async (name: string, create: boolean) => {
+    const trimmed = name.trim();
+    if (!repoRoot || !trimmed || branchBusy) return;
+    setBranchBusy(true);
+    setVcsNotice(null);
+    try {
+      await api.switchBranch(repoRoot, trimmed, create);
+      setBranchMenuOpen(false);
+      setNewBranchName('');
+      setVcsNotice({
+        type: 'success',
+        text: create
+          ? `Created and switched to ${trimmed}`
+          : `Switched to ${trimmed}`,
+      });
+      await onRefreshAllVcs();
+    } catch (err) {
+      setVcsNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to switch branch',
+      });
+    } finally {
+      setBranchBusy(false);
+    }
+  };
+
+  const handlePull = async () => {
+    if (!repoRoot || pullBusy) return;
+    setPullBusy(true);
+    setVcsNotice(null);
+    try {
+      const res = await api.pullRepo(repoRoot);
+      const snippet = (res.output || '').trim().split(/\r?\n/)[0] || 'Pulled latest changes';
+      setVcsNotice({ type: 'success', text: snippet });
+      await onRefreshAllVcs();
+    } catch (err) {
+      setVcsNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Pull failed',
+      });
+    } finally {
+      setPullBusy(false);
+    }
+  };
+
+  const handlePush = async () => {
+    if (!repoRoot || pushBusy) return;
+    setPushBusy(true);
+    setVcsNotice(null);
+    try {
+      const res = await api.pushRepo(repoRoot, currentBranch || undefined);
+      const snippet = (res.output || '').trim().split(/\r?\n/)[0] || 'Pushed successfully';
+      setVcsNotice({ type: 'success', text: snippet });
+      await onRefreshAllVcs();
+    } catch (err) {
+      setVcsNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Push failed',
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleStageToggle = async (filePath: string, staged: boolean) => {
+    if (!repoRoot || busyFilePath) return;
+    setBusyFilePath(filePath);
+    setVcsNotice(null);
+    try {
+      if (staged) {
+        await api.unstageFile(repoRoot, filePath);
+      } else {
+        await api.stageFile(repoRoot, filePath);
+      }
+      await onRefreshAllVcs();
+    } catch (err) {
+      setVcsNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update staging state',
+      });
+    } finally {
+      setBusyFilePath(null);
+    }
+  };
+
+  const handleDiscardFile = async (filePath: string) => {
+    if (!repoRoot || busyFilePath) return;
+    setBusyFilePath(filePath);
+    setConfirmDiscardFile(null);
+    setVcsNotice(null);
+    try {
+      await api.discardFile(repoRoot, filePath);
+      setVcsNotice({ type: 'success', text: `Discarded changes in ${filePath}` });
+      await onRefreshAllVcs();
+    } catch (err) {
+      setVcsNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to discard file',
+      });
+    } finally {
+      setBusyFilePath(null);
+    }
+  };
+
+  const handleHunkAction = async (hunk: DiffHunk, hunkIndex: number, mode: VcsHunkMode) => {
+    if (!repoRoot || !selectedFile || busyHunkIndex !== null) return;
+    setBusyHunkIndex(hunkIndex);
+    setVcsNotice(null);
+    try {
+      const patch = buildHunkPatch(selectedFile, hunk);
+      await api.applyHunkPatch(repoRoot, selectedFile, patch, mode);
+      const verb = mode === 'stage' ? 'Staged' : mode === 'unstage' ? 'Unstaged' : 'Discarded';
+      setVcsNotice({ type: 'success', text: `${verb} hunk ${hunkIndex + 1} in ${selectedFile}` });
+      await onRefreshAllVcs();
+    } catch (err) {
+      setVcsNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : `Failed to ${mode} hunk`,
+      });
+    } finally {
+      setBusyHunkIndex(null);
+    }
+  };
+
+  const handleCommit = async () => {
+    const trimmed = commitMessage.trim();
+    if (!repoRoot || !trimmed || commitBusy) return;
+    setCommitBusy(true);
+    setVcsNotice(null);
+    try {
+      const res = await api.commitChanges(
+        repoRoot,
+        trimmed,
+        capabilities.canStage ? stageAllOnCommit : false
+      );
+      setCommitMessage('');
+      setVcsNotice({
+        type: 'success',
+        text: res.commit ? `Committed ${res.commit}` : 'Changes committed',
+      });
+      await onRefreshAllVcs();
+    } catch (err) {
+      setVcsNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Commit failed',
+      });
+    } finally {
+      setCommitBusy(false);
+    }
+  };
+
   const canOpenFullFile = Boolean(
     summary?.repoRoot && selectedFile && activeFileMeta?.status !== 'D'
+  );
+  const canHunkOperate = Boolean(
+    isWorkingMode &&
+      activeFileMeta &&
+      activeFileMeta.status !== '?' &&
+      activeFileMeta.status !== 'A' &&
+      activeFileMeta.status !== 'D'
   );
 
   return (
@@ -256,21 +499,187 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
             </button>
           )}
 
+          {/* VCS Badge / Interactive Branch & Bookmark Switcher */}
           {summary?.vcs && (
-            <span
-              data-testid="diff-vcs-badge"
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#0b1017] border border-[#2d3540] text-[11.5px] font-medium text-[#e2e8f0] shrink-0"
-            >
-              <GitBranch className="w-3.5 h-3.5 text-[#3b9eff]" />
-              <span className="uppercase font-mono text-[10px] font-bold text-[#60a5fa]">
-                {summary.vcs}
-              </span>
-              {summary.branch && (
-                <span className="font-mono text-[11.5px] text-[#e2e8f0] max-w-[140px] truncate">
-                  {summary.branch}
+            <div className="relative shrink-0" ref={branchMenuRef}>
+              {capabilities.canBranch ? (
+                <button
+                  type="button"
+                  onClick={() => setBranchMenuOpen((v) => !v)}
+                  data-testid="vcs-branch-switcher-btn"
+                  title="Switch or create branch / bookmark"
+                  aria-expanded={branchMenuOpen}
+                  className="h-7 inline-flex items-center gap-1.5 px-2 rounded-md bg-[#0b1017] hover:bg-[#1a2230] border border-[#2d3540] text-[11.5px] font-medium text-[#e2e8f0] transition-colors"
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-[#3b9eff]" />
+                  <span className="uppercase font-mono text-[10px] font-bold text-[#60a5fa]">
+                    {summary.vcs}
+                  </span>
+                  {currentBranch && (
+                    <span className="font-mono text-[11.5px] text-[#e2e8f0] max-w-[130px] truncate">
+                      {currentBranch}
+                    </span>
+                  )}
+                  <ChevronDown className="w-3 h-3 text-[#94a3b8]" />
+                </button>
+              ) : (
+                <span
+                  data-testid="diff-vcs-badge"
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#0b1017] border border-[#2d3540] text-[11.5px] font-medium text-[#e2e8f0]"
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-[#3b9eff]" />
+                  <span className="uppercase font-mono text-[10px] font-bold text-[#60a5fa]">
+                    {summary.vcs}
+                  </span>
+                  {currentBranch && (
+                    <span className="font-mono text-[11.5px] text-[#e2e8f0] max-w-[140px] truncate">
+                      {currentBranch}
+                    </span>
+                  )}
                 </span>
               )}
-            </span>
+
+              {branchMenuOpen && (
+                <div
+                  data-testid="vcs-branch-menu"
+                  className="absolute left-0 mt-1.5 w-72 rounded-xl bg-[#161c26] border border-[#2d3540] shadow-2xl shadow-black/60 overflow-hidden z-40"
+                >
+                  {/* Create new branch/bookmark */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSwitchOrCreateBranch(newBranchName, true);
+                    }}
+                    className="p-2 bg-[#131822] border-b border-[#242c38] flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={newBranchName}
+                      onChange={(e) => setNewBranchName(e.target.value)}
+                      placeholder={
+                        summary.vcs === 'jj' ? 'New bookmark name...' : 'New branch name...'
+                      }
+                      data-testid="vcs-new-branch-input"
+                      className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[#0b1017] border border-[#262e3a] focus:border-[#0080ff] focus:outline-none text-[11.5px] font-mono text-[#e2e8f0] placeholder:text-[#64748b]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newBranchName.trim() || branchBusy}
+                      data-testid="vcs-create-branch-btn"
+                      className="h-7 px-2.5 rounded-md bg-[#0069ff] hover:bg-[#0080ff] disabled:opacity-40 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      {branchBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Plus className="w-3 h-3" />
+                      )}
+                      <span>Create</span>
+                    </button>
+                  </form>
+
+                  <div className="max-h-60 overflow-y-auto dark-scroll p-1.5 space-y-1">
+                    {localBranches.length === 0 && remoteBranches.length === 0 ? (
+                      <div className="px-2 py-4 text-center text-[11.5px] text-[#64748b]">
+                        No branches found.
+                      </div>
+                    ) : (
+                      <>
+                        {localBranches.map((b) => (
+                          <button
+                            key={`local-${b.name}`}
+                            type="button"
+                            disabled={branchBusy || b.isCurrent}
+                            onClick={() => void handleSwitchOrCreateBranch(b.name, false)}
+                            data-testid={`vcs-branch-option-${b.name}`}
+                            className={`w-full px-2.5 py-1.5 rounded-md flex items-center justify-between gap-2 text-left text-[12px] font-mono transition-colors ${
+                              b.isCurrent
+                                ? 'bg-[#0069ff]/20 text-[#93c5fd] font-semibold'
+                                : 'text-[#cbd5e1] hover:bg-[#222a38] hover:text-white'
+                            }`}
+                          >
+                            <span className="truncate">{b.name}</span>
+                            {b.isCurrent ? (
+                              <Check className="w-3.5 h-3.5 text-[#3b9eff] shrink-0" />
+                            ) : b.commit ? (
+                              <span className="text-[10px] text-[#64748b] shrink-0">
+                                {b.commit.slice(0, 7)}
+                              </span>
+                            ) : null}
+                          </button>
+                        ))}
+                        {remoteBranches.length > 0 && (
+                          <>
+                            <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
+                              Remote
+                            </div>
+                            {remoteBranches.slice(0, 15).map((b) => (
+                              <button
+                                key={`remote-${b.name}`}
+                                type="button"
+                                disabled={branchBusy}
+                                onClick={() => void handleSwitchOrCreateBranch(b.name, false)}
+                                className="w-full px-2.5 py-1 rounded-md flex items-center justify-between gap-2 text-left text-[11.5px] font-mono text-[#94a3b8] hover:bg-[#222a38] hover:text-[#e2e8f0] transition-colors"
+                              >
+                                <span className="truncate">{b.name}</span>
+                                {b.commit && (
+                                  <span className="text-[10px] text-[#64748b] shrink-0">
+                                    {b.commit.slice(0, 7)}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Pull & Push buttons (working mode) */}
+          {summary?.repoRoot && isWorkingMode && (capabilities.canPull || capabilities.canPush) && (
+            <div className="inline-flex items-center gap-1 shrink-0">
+              {capabilities.canPull && (
+                <button
+                  type="button"
+                  disabled={pullBusy || pushBusy}
+                  onClick={() => void handlePull()}
+                  data-testid="vcs-pull-btn"
+                  title="Pull / fetch remote changes"
+                  className="h-7 px-2 rounded-md bg-[#0b1017] hover:bg-[#1d2532] border border-[#2d3540] text-[11.5px] text-[#cbd5e1] hover:text-white inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
+                >
+                  {pullBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3b9eff]" />
+                  ) : (
+                    <ArrowDownToLine className="w-3.5 h-3.5 text-[#3b9eff]" />
+                  )}
+                  <span className={isSplitMode ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
+                    Pull
+                  </span>
+                </button>
+              )}
+              {capabilities.canPush && (
+                <button
+                  type="button"
+                  disabled={pushBusy || pullBusy}
+                  onClick={() => void handlePush()}
+                  data-testid="vcs-push-btn"
+                  title="Push current branch / bookmark"
+                  className="h-7 px-2 rounded-md bg-[#0b1017] hover:bg-[#1d2532] border border-[#2d3540] text-[11.5px] text-[#cbd5e1] hover:text-white inline-flex items-center gap-1 disabled:opacity-45 transition-colors"
+                >
+                  {pushBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#3b9eff]" />
+                  ) : (
+                    <ArrowUpFromLine className="w-3.5 h-3.5 text-[#3b9eff]" />
+                  )}
+                  <span className={isSplitMode ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
+                    Push
+                  </span>
+                </button>
+              )}
+            </div>
           )}
 
           {/* Commit / Revision Dropdown */}
@@ -401,6 +810,32 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
             </button>
           </div>
 
+          {/* Scope Filter Pill (All | Staged | Unstaged) when staging is supported */}
+          {summary?.repoRoot && isWorkingMode && capabilities.canStage && (
+            <div
+              role="group"
+              aria-label="Diff scope"
+              className="inline-flex items-center rounded-md bg-[#0b1017] border border-[#2d3540] p-0.5"
+            >
+              {(['all', 'staged', 'unstaged'] as const).map((scope) => (
+                <button
+                  key={scope}
+                  type="button"
+                  onClick={() => onChangeDiffScope(scope)}
+                  data-testid={`diff-scope-${scope}`}
+                  aria-pressed={diffScope === scope}
+                  className={`h-6 px-2 rounded text-[11px] font-medium capitalize transition-colors ${
+                    diffScope === scope
+                      ? 'bg-[#0069ff] text-white shadow-sm'
+                      : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                  }`}
+                >
+                  {scope}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Unified / Split Segmented Toggle */}
           <div
             role="group"
@@ -438,6 +873,35 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Interactive VCS Action Feedback Toast / Banner */}
+      {vcsNotice && (
+        <div
+          data-testid="vcs-action-notice"
+          className={`px-3 py-1.5 border-b text-[11.5px] flex items-center justify-between gap-2 shrink-0 ${
+            vcsNotice.type === 'error'
+              ? 'bg-red-950/75 border-red-500/40 text-red-200'
+              : 'bg-emerald-950/60 border-emerald-500/35 text-emerald-200'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0 truncate">
+            {vcsNotice.type === 'error' ? (
+              <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 text-[#15cd72] shrink-0" />
+            )}
+            <span className="truncate">{vcsNotice.text}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setVcsNotice(null)}
+            aria-label="Dismiss notification"
+            className="p-0.5 rounded hover:bg-white/10 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Main Content */}
       {summaryError ? (
@@ -529,6 +993,80 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
               </span>
             </div>
 
+            {/* Compact Commit Composer (Working Tree mode) */}
+            {isWorkingMode && capabilities.canCommit && (
+              <div
+                data-testid="vcs-commit-box"
+                className="border-b border-[#222a36] bg-[#131822] shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => setCommitBoxOpen((v) => !v)}
+                  className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold text-[#cbd5e1] hover:bg-[#1a2230] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <GitCommitHorizontal className="w-3.5 h-3.5 text-[#3b9eff]" />
+                    <span>Commit Changes</span>
+                  </span>
+                  {commitBoxOpen ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#64748b]" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#64748b]" />
+                  )}
+                </button>
+                {commitBoxOpen && (
+                  <div className="px-2.5 pb-2.5 space-y-1.5">
+                    <textarea
+                      rows={2}
+                      value={commitMessage}
+                      onChange={(e) => setCommitMessage(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleCommit();
+                        }
+                      }}
+                      placeholder="Commit message (Ctrl/Cmd+Enter)..."
+                      data-testid="vcs-commit-message"
+                      className="w-full px-2 py-1.5 rounded-md bg-[#0b1017] border border-[#262e3a] focus:border-[#0080ff] focus:outline-none text-[11.5px] text-[#e2e8f0] placeholder:text-[#64748b] resize-none"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      {capabilities.canStage ? (
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-[#94a3b8] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={stageAllOnCommit}
+                            onChange={(e) => setStageAllOnCommit(e.target.checked)}
+                            data-testid="vcs-stage-all-checkbox"
+                            className="rounded border-[#2d3540] bg-[#0b1017] text-[#0069ff] focus:ring-0"
+                          />
+                          <span>Stage all</span>
+                        </label>
+                      ) : (
+                        <span className="text-[10.5px] text-[#64748b] font-mono">
+                          {summary.vcs} working copy
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!commitMessage.trim() || commitBusy}
+                        onClick={() => void handleCommit()}
+                        data-testid="vcs-commit-btn"
+                        className="px-2.5 py-1 rounded-md bg-[#0069ff] hover:bg-[#0080ff] disabled:opacity-40 text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition-colors"
+                      >
+                        {commitBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Check className="w-3 h-3" />
+                        )}
+                        <span>Commit</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Filter Box */}
             <div className="p-2 border-b border-[#222a36] shrink-0">
               <div className="relative">
@@ -603,8 +1141,18 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
                             </span>
 
                             <div className="min-w-0 flex-1">
-                              <div className="text-[12.5px] font-medium truncate leading-tight">
-                                {base}
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[12.5px] font-medium truncate leading-tight">
+                                  {base}
+                                </span>
+                                {item.staged && (
+                                  <span
+                                    title="Staged"
+                                    className="px-1 py-0 rounded text-[9px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 shrink-0"
+                                  >
+                                    S
+                                  </span>
+                                )}
                               </div>
                               {(dir || item.oldPath) && (
                                 <div className="text-[10.5px] font-mono text-[#64748b] truncate mt-0.5">
@@ -613,8 +1161,8 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1 shrink-0">
-                              <span className="font-mono text-[10.5px] tabular-nums flex items-center gap-1">
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <span className="font-mono text-[10.5px] tabular-nums flex items-center gap-1 mr-0.5">
                                 {item.additions > 0 && (
                                   <span className="text-[#4ade80]">+{item.additions}</span>
                                 )}
@@ -622,6 +1170,73 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
                                   <span className="text-[#fb7185]">-{item.deletions}</span>
                                 )}
                               </span>
+
+                              {/* Per-file Stage/Unstage & Discard in working mode */}
+                              {isWorkingMode && capabilities.canStage && (
+                                <button
+                                  type="button"
+                                  disabled={busyFilePath === item.path}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleStageToggle(item.path, Boolean(item.staged));
+                                  }}
+                                  data-testid={`diff-file-stage-btn-${item.path}`}
+                                  title={item.staged ? 'Unstage file' : 'Stage file'}
+                                  aria-label={
+                                    item.staged ? `Unstage ${item.path}` : `Stage ${item.path}`
+                                  }
+                                  className="p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white/10 text-[#94a3b8] hover:text-emerald-300 transition-opacity disabled:opacity-40"
+                                >
+                                  {item.staged ? (
+                                    <Minus className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Plus className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              )}
+
+                              {isWorkingMode && capabilities.canDiscard && (
+                                confirmDiscardFile === item.path ? (
+                                  <span
+                                    className="inline-flex items-center gap-0.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={busyFilePath === item.path}
+                                      onClick={() => void handleDiscardFile(item.path)}
+                                      data-testid={`diff-file-discard-confirm-${item.path}`}
+                                      className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-[10px] font-semibold text-white"
+                                    >
+                                      Discard?
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDiscardFile(null)}
+                                      aria-label="Cancel discard"
+                                      className="p-0.5 rounded hover:bg-white/10 text-[#94a3b8]"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyFilePath === item.path}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDiscardFile(item.path);
+                                    }}
+                                    data-testid={`diff-file-discard-btn-${item.path}`}
+                                    title="Discard file changes"
+                                    aria-label={`Discard ${item.path}`}
+                                    className="p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-rose-500/20 text-[#94a3b8] hover:text-rose-300 transition-opacity disabled:opacity-40"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
+
                               {absPath && item.status !== 'D' && (
                                 <button
                                   type="button"
@@ -631,7 +1246,7 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
                                   }}
                                   title="View full file"
                                   aria-label={`View full file ${item.path}`}
-                                  className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-white/10 text-[#94a3b8] hover:text-[#60a5fa] transition-opacity"
+                                  className="p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white/10 text-[#94a3b8] hover:text-[#60a5fa] transition-opacity"
                                 >
                                   <FileCode2 className="w-3.5 h-3.5" />
                                 </button>
@@ -700,7 +1315,66 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    {isWorkingMode && activeFileMeta && capabilities.canStage && (
+                      <button
+                        type="button"
+                        disabled={busyFilePath === selectedFile}
+                        onClick={() =>
+                          void handleStageToggle(selectedFile, Boolean(activeFileMeta.staged))
+                        }
+                        data-testid="diff-header-stage-btn"
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11.5px] font-medium transition-colors disabled:opacity-45 ${
+                          activeFileMeta.staged
+                            ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
+                            : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300'
+                        }`}
+                      >
+                        {activeFileMeta.staged ? (
+                          <Minus className="w-3.5 h-3.5" />
+                        ) : (
+                          <Plus className="w-3.5 h-3.5" />
+                        )}
+                        <span>{activeFileMeta.staged ? 'Unstage' : 'Stage'}</span>
+                      </button>
+                    )}
+
+                    {isWorkingMode &&
+                      activeFileMeta &&
+                      capabilities.canDiscard &&
+                      (confirmDiscardFile === selectedFile ? (
+                        <span className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busyFilePath === selectedFile}
+                            onClick={() => void handleDiscardFile(selectedFile)}
+                            data-testid="diff-header-discard-confirm"
+                            className="px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11.5px] font-semibold transition-colors"
+                          >
+                            Confirm Discard
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDiscardFile(null)}
+                            aria-label="Cancel discard"
+                            className="p-1 rounded-md bg-[#1b222e] hover:bg-[#262f3e] text-[#94a3b8]"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyFilePath === selectedFile}
+                          onClick={() => setConfirmDiscardFile(selectedFile)}
+                          data-testid="diff-header-discard-btn"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-[11.5px] font-medium text-rose-300 transition-colors disabled:opacity-45"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Discard</span>
+                        </button>
+                      ))}
+
                     {canOpenFullFile && summary.repoRoot && (
                       <button
                         type="button"
@@ -789,6 +1463,11 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
                       activeHunkIndex={activeHunkIndex}
                       onSelectHunk={setActiveHunkIndex}
                       hunkRefs={hunkRefs}
+                      canStageHunk={canHunkOperate && capabilities.canStage}
+                      canDiscardHunk={canHunkOperate && capabilities.canDiscard}
+                      diffScope={diffScope}
+                      busyHunkIndex={busyHunkIndex}
+                      onHunkAction={(hunk, idx, mode) => void handleHunkAction(hunk, idx, mode)}
                     />
                   ) : null}
                 </div>

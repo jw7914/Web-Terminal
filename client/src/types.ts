@@ -130,12 +130,65 @@ export interface FileReadResponse {
   name: string;
   size: number;
   mtime: string | number;
+  mtimeMs?: number;
   ext: string;
   language: string;
   isBinary: boolean;
   truncated: boolean;
   lineCount: number;
   content: string;
+}
+
+export interface FileWriteResponse {
+  path: string;
+  size: number;
+  mtime: string | number;
+  mtimeMs: number;
+  lineCount: number;
+}
+
+export type DiffScope = 'all' | 'staged' | 'unstaged';
+
+export type VcsHunkMode = 'stage' | 'unstage' | 'discard';
+
+export interface VcsCapabilities {
+  canStage: boolean;
+  canDiscard: boolean;
+  canBranch: boolean;
+  canCommit: boolean;
+  canPull: boolean;
+  canPush: boolean;
+}
+
+export interface VcsBranchInfo {
+  name: string;
+  isCurrent: boolean;
+  isRemote: boolean;
+  commit: string;
+}
+
+export interface VcsBranchesResponse {
+  repoRoot: string | null;
+  vcs: VcsType;
+  hasJj?: boolean;
+  isColocated?: boolean;
+  current: string | null;
+  branches: VcsBranchInfo[];
+  capabilities: VcsCapabilities;
+}
+
+export interface VcsActionResponse {
+  ok: boolean;
+  repoRoot?: string | null;
+  vcs?: VcsType;
+  file?: string;
+  staged?: boolean;
+  mode?: VcsHunkMode;
+  action?: string;
+  branch?: string | null;
+  created?: boolean;
+  commit?: string | null;
+  output?: string;
 }
 
 export type DiffFileStatus = 'M' | 'A' | 'D' | 'R' | '?' | 'U' | string;
@@ -199,3 +252,34 @@ export interface FileDiffResponse {
   rawDiff: string;
   hunks: DiffHunk[];
 }
+
+// Flame Quick Service Switcher types
+export interface ServiceAppItem {
+  id: string;
+  name: string;
+  url: string;
+  description: string;
+  icon: string;
+  isPinned: boolean;
+  orderId: number;
+  status: 'online' | 'degraded' | 'offline' | null;
+  latencyMs: number | null;
+}
+
+export interface ServicesResponse {
+  enabled: boolean;
+  reachable: boolean;
+  dashboardUrl: string | null;
+  fetchedAt: string | null;
+  error?: string;
+  apps: ServiceAppItem[];
+}
+
+export type {
+  UnsavedDiffPreviewResponse,
+  FileTailResponse,
+  WorkspaceSearchMatch,
+  WorkspaceSearchFileResult,
+  WorkspaceSearchResponse,
+  WorkspaceSearchParams,
+} from './components/files/featureTypes';

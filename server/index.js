@@ -8,19 +8,38 @@ import { WebSocketServer } from 'ws';
 
 import { AuthManager, resolveDataDir } from './auth.js';
 import {
+  getRawPreviewFile,
+  previewUnsavedDiff,
+  tailFile,
+  writeFileAtomic,
+} from './fileActions.js';
+import {
   getDiffSummary,
   getFileDiff,
   listDirectory,
   readFileContent,
 } from './filesService.js';
 import { PtyManager } from './ptyManager.js';
+import { searchWorkspace } from './searchService.js';
 import {
   DEFAULT_MONGODB_DB,
   DEFAULT_MONGODB_URI,
   MongoSessionStore,
   isMongoDisabled,
 } from './sessionStore.js';
+import { FlameServicesClient } from './servicesDiscovery.js';
 import { getSystemInfo, getTmuxInfo } from './systemInfo.js';
+import {
+  applyHunkPatch,
+  commitChanges,
+  discardFile,
+  getVcsBranches,
+  pullRepo,
+  pushRepo,
+  stageFile,
+  switchBranch,
+  unstageFile,
+} from './vcsActions.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +97,15 @@ export function createTerminalServer(options = {}) {
       : {}),
   });
 
+  const flameServicesClient =
+    options.flameServicesClient ??
+    new FlameServicesClient({
+      apiUrl: options.flameApiUrl ?? process.env.FLAME_API_URL ?? '',
+      dashboardUrl: options.flameDashboardUrl ?? process.env.FLAME_DASHBOARD_URL ?? '',
+      ...(options.flameCacheTtlMs !== undefined ? { cacheTtlMs: options.flameCacheTtlMs } : {}),
+      ...(options.flameTimeoutMs !== undefined ? { timeoutMs: options.flameTimeoutMs } : {}),
+    });
+
   function ensureDefaultSession() {
     if (autoCreateDefault && ptyManager.listSessions().length === 0) {
       try {
@@ -122,7 +150,7 @@ export function createTerminalServer(options = {}) {
   const app = express();
   app.set('trust proxy', true);
   app.use(cors());
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   // --- Public routes (accessible without auth) ---
 
@@ -216,6 +244,17 @@ export function createTerminalServer(options = {}) {
     try {
       const info = await getSystemInfo();
       res.json(info);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Homelab Quick Service Switcher (Flame UI discovery)
+  app.get('/api/services', async (req, res, next) => {
+    try {
+      const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await flameServicesClient.getServices({ refresh });
+      res.json(result);
     } catch (err) {
       next(err);
     }
@@ -339,7 +378,216 @@ export function createTerminalServer(options = {}) {
         req.query.context !== undefined && req.query.context !== ''
           ? Number(req.query.context)
           : 3;
-      const result = await getFileDiff(requestedPath, { file, ref, context });
+      const scope =
+        typeof req.query.scope === 'string' && req.query.scope.trim() !== ''
+          ? req.query.scope
+          : 'all';
+      const result = await getFileDiff(requestedPath, { file, ref, context, scope });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // File actions (atomic write, pre-save diff, raw image/SVG preview, live log tail)
+  app.put('/api/files/write', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const hasExpectedMtime =
+        body.expectedMtimeMs !== undefined && body.expectedMtimeMs !== null;
+      const result = await writeFileAtomic(
+        requestedPath,
+        body.content,
+        hasExpectedMtime ? { expectedMtimeMs: body.expectedMtimeMs } : {}
+      );
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/files/preview-diff', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const result = await previewUnsavedDiff(requestedPath, body.content);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/files/raw', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const result = await getRawPreviewFile(requestedPath);
+      res.setHeader('Content-Type', result.mimeType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (result.isSvg) {
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      }
+      res.send(result.buffer);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/files/tail', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const offset =
+        req.query.offset !== undefined && req.query.offset !== ''
+          ? Number(req.query.offset)
+          : null;
+      const lines =
+        req.query.lines !== undefined && req.query.lines !== ''
+          ? Number(req.query.lines)
+          : undefined;
+      const result = await tailFile(requestedPath, {
+        offset,
+        ...(lines !== undefined ? { lines } : {}),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Global workspace search (ripgrep with Node fallback)
+  app.get('/api/search', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const query = typeof req.query.q === 'string' ? req.query.q : '';
+      const isRegex = req.query.regex === 'true' || req.query.regex === '1';
+      const caseSensitive =
+        req.query.caseSensitive === 'true' || req.query.caseSensitive === '1';
+      const glob = typeof req.query.glob === 'string' ? req.query.glob : '';
+      const maxResults =
+        req.query.maxResults !== undefined && req.query.maxResults !== ''
+          ? Number(req.query.maxResults)
+          : undefined;
+      const result = await searchWorkspace(requestedPath, {
+        query,
+        isRegex,
+        caseSensitive,
+        glob,
+        ...(maxResults !== undefined ? { maxResults } : {}),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Interactive VCS (git / jj) actions
+  app.get('/api/vcs/branches', async (req, res, next) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const result = await getVcsBranches(requestedPath);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/stage', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const file = typeof body.file === 'string' ? body.file : '';
+      const result = await stageFile(requestedPath, file);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/unstage', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const file = typeof body.file === 'string' ? body.file : '';
+      const result = await unstageFile(requestedPath, file);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/hunk', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const result = await applyHunkPatch(requestedPath, {
+        file: typeof body.file === 'string' ? body.file : '',
+        patch: typeof body.patch === 'string' ? body.patch : '',
+        mode: typeof body.mode === 'string' ? body.mode : 'stage',
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/discard', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const file = typeof body.file === 'string' ? body.file : '';
+      const result = await discardFile(requestedPath, file);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/branch', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const result = await switchBranch(requestedPath, {
+        name: typeof body.name === 'string' ? body.name : '',
+        create: Boolean(body.create),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/commit', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const result = await commitChanges(requestedPath, {
+        message: typeof body.message === 'string' ? body.message : '',
+        stageAll: Boolean(body.stageAll),
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/pull', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const result = await pullRepo(requestedPath);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/vcs/push', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const requestedPath = typeof body.path === 'string' ? body.path : '';
+      const branch = typeof body.branch === 'string' ? body.branch : undefined;
+      const result = await pushRepo(requestedPath, { branch });
       res.json(result);
     } catch (err) {
       next(err);
@@ -377,7 +625,14 @@ export function createTerminalServer(options = {}) {
   // Central error handler
   app.use((err, _req, res, _next) => {
     const status = err?.statusCode || 500;
-    res.status(status).json({ error: err?.message || 'Internal server error' });
+    const payload = { error: err?.message || 'Internal server error' };
+    if (err?.currentMtimeMs !== undefined) {
+      payload.currentMtimeMs = err.currentMtimeMs;
+    }
+    if (err?.isBinary !== undefined) {
+      payload.isBinary = err.isBinary;
+    }
+    res.status(status).json(payload);
   });
 
   const server = http.createServer(app);
@@ -516,6 +771,7 @@ export function createTerminalServer(options = {}) {
     wss,
     ptyManager,
     sessionStore,
+    flameServicesClient,
     authManager,
     init,
     close,

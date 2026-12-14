@@ -8,19 +8,24 @@ import {
   Maximize2,
   PanelRight,
   X,
+  Search,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
   DiffFileSummary,
+  DiffScope,
   DiffSummaryResponse,
   FileDiffResponse,
   FileEntry,
   FileListResponse,
   FileReadResponse,
+  VcsBranchesResponse,
+  WorkspaceSearchParams,
   WorkspaceView,
 } from '../types';
 import { FilesBrowserView } from './files/FilesBrowserView';
 import { DiffsExplorerView } from './files/DiffsExplorerView';
+import { RepoSearchPanel } from './files/RepoSearchPanel';
 import { buildBreadcrumbs } from './files/fileUiHelpers';
 
 interface FilesDiffsPanelProps {
@@ -62,11 +67,22 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   const [fileLoading, setFileLoading] = useState<boolean>(false);
   const [fileError, setFileError] = useState<string | null>(null);
 
-  // Diffs state
+  // Diffs & VCS state
   const [selectedRef, setSelectedRef] = useState<string>('');
+  const [diffScope, setDiffScope] = useState<DiffScope>('all');
   const [diffSummary, setDiffSummary] = useState<DiffSummaryResponse | null>(null);
   const [diffSummaryLoading, setDiffSummaryLoading] = useState<boolean>(false);
   const [diffSummaryError, setDiffSummaryError] = useState<string | null>(null);
+  const [branchesData, setBranchesData] = useState<VcsBranchesResponse | null>(null);
+
+  // Global Repo Search & jump-to-line state
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [highlightLine, setHighlightLine] = useState<{
+    path: string;
+    line: number;
+    seq: number;
+  } | null>(null);
+  const jumpSeqRef = useRef(0);
 
   // Working-tree changed-file map for Files view badges ("View Diff")
   const [workingFilesMap, setWorkingFilesMap] = useState<Map<string, DiffFileSummary>>(
@@ -85,6 +101,7 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   const dirReqSeqRef = useRef(0);
   const fileReqSeqRef = useRef(0);
   const summaryReqSeqRef = useRef(0);
+  const branchesReqSeqRef = useRef(0);
   const diffFileReqSeqRef = useRef(0);
 
   // Initialize currentPath from activeSessionCwd once available
@@ -182,14 +199,33 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
     }
   }, []);
 
+  // Fetch VCS branches & capabilities
+  const fetchBranches = useCallback(async (targetPath: string) => {
+    const reqId = ++branchesReqSeqRef.current;
+    try {
+      const data = await api.getVcsBranches(targetPath || undefined);
+      if (branchesReqSeqRef.current !== reqId) return;
+      setBranchesData(data);
+    } catch {
+      if (branchesReqSeqRef.current !== reqId) return;
+      setBranchesData(null);
+    }
+  }, []);
+
   // Fetch individual file diff
   const fetchFileDiff = useCallback(
-    async (basePath: string, relFile: string, ref: string) => {
+    async (basePath: string, relFile: string, ref: string, scope: DiffScope = 'all') => {
       const reqId = ++diffFileReqSeqRef.current;
       setFileDiffLoading(true);
       setFileDiffError(null);
       try {
-        const data = await api.getFileDiff(basePath, relFile, ref || undefined, 3);
+        const data = await api.getFileDiff(
+          basePath,
+          relFile,
+          ref || undefined,
+          3,
+          ref ? 'all' : scope
+        );
         if (diffFileReqSeqRef.current !== reqId) return;
         setFileDiff(data);
       } catch (err) {
@@ -210,12 +246,16 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
     void fetchDirectory(currentPath, showHidden);
   }, [currentPath, showHidden, fetchDirectory]);
 
-  // Load diff summary whenever currentPath or selectedRef changes
+  // Load diff summary & branches whenever currentPath or selectedRef changes
   useEffect(() => {
     void fetchDiffSummary(currentPath, selectedRef);
   }, [currentPath, selectedRef, fetchDiffSummary]);
 
-  // Load selected file diff whenever selectedDiffFile / selectedRef / repoRoot changes
+  useEffect(() => {
+    void fetchBranches(currentPath);
+  }, [currentPath, fetchBranches]);
+
+  // Load selected file diff whenever selectedDiffFile / selectedRef / diffScope / repoRoot changes
   const diffBasePath = diffSummary?.repoRoot || currentPath;
   useEffect(() => {
     if (!selectedDiffFile || !diffBasePath || !diffSummary?.repoRoot) {
@@ -224,8 +264,8 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
       setFileDiffLoading(false);
       return;
     }
-    void fetchFileDiff(diffBasePath, selectedDiffFile, selectedRef);
-  }, [diffBasePath, diffSummary?.repoRoot, selectedDiffFile, selectedRef, fetchFileDiff]);
+    void fetchFileDiff(diffBasePath, selectedDiffFile, selectedRef, diffScope);
+  }, [diffBasePath, diffSummary?.repoRoot, selectedDiffFile, selectedRef, diffScope, fetchFileDiff]);
 
   // Auto-refresh when returning to Files/Diffs from Terminal
   const prevVisibleRef = useRef<boolean>(isVisible);
@@ -235,8 +275,9 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
     if (!wasVisible && isVisible) {
       void fetchDirectory(currentPath, showHidden);
       void fetchDiffSummary(currentPath, selectedRef);
+      void fetchBranches(currentPath);
       if (selectedDiffFile && diffBasePath && diffSummary?.repoRoot) {
-        void fetchFileDiff(diffBasePath, selectedDiffFile, selectedRef);
+        void fetchFileDiff(diffBasePath, selectedDiffFile, selectedRef, diffScope);
       }
     }
   }, [
@@ -244,21 +285,110 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
     currentPath,
     showHidden,
     selectedRef,
+    diffScope,
     selectedDiffFile,
     diffBasePath,
     diffSummary?.repoRoot,
     fetchDirectory,
     fetchDiffSummary,
+    fetchBranches,
     fetchFileDiff,
   ]);
+
+  // Cmd/Ctrl+Shift+F toggles global workspace search when Explorer is visible (unless typing inside xterm)
+  useEffect(() => {
+    if (!isVisible) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isF = e.code === 'KeyF' || e.key.toLowerCase() === 'f';
+      if (!isF || !(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return;
+      if (e.target instanceof HTMLElement && e.target.closest('.xterm')) return;
+      e.preventDefault();
+      setSearchOpen((v) => !v);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isVisible]);
 
   const handleNavigateDir = useCallback((nextPath: string) => {
     const trimmed = nextPath.trim();
     if (!trimmed) return;
     setSelectedRef('');
+    setDiffScope('all');
     setCurrentPath(trimmed);
     setPathDraft(trimmed);
   }, []);
+
+  const handleRefreshAllVcs = useCallback(async () => {
+    await Promise.all([
+      fetchDiffSummary(currentPath, selectedRef),
+      fetchBranches(currentPath),
+      fetchDirectory(currentPath, showHidden),
+    ]);
+    if (selectedDiffFile && diffBasePath && diffSummary?.repoRoot) {
+      await fetchFileDiff(diffBasePath, selectedDiffFile, selectedRef, diffScope);
+    }
+  }, [
+    currentPath,
+    selectedRef,
+    showHidden,
+    selectedDiffFile,
+    diffBasePath,
+    diffSummary?.repoRoot,
+    diffScope,
+    fetchDiffSummary,
+    fetchBranches,
+    fetchDirectory,
+    fetchFileDiff,
+  ]);
+
+  const handleFileSaved = useCallback(
+    (
+      savedPath: string,
+      content: string,
+      meta: { size: number; mtime: string | number; mtimeMs: number; lineCount: number }
+    ) => {
+      setFileData((prev) => {
+        if (!prev || prev.path !== savedPath) return prev;
+        return {
+          ...prev,
+          content,
+          size: meta.size,
+          mtime: meta.mtime,
+          mtimeMs: meta.mtimeMs,
+          lineCount: meta.lineCount,
+          truncated: false,
+        };
+      });
+      void fetchDiffSummary(currentPath, selectedRef);
+      void fetchDirectory(currentPath, showHidden);
+    },
+    [currentPath, selectedRef, showHidden, fetchDiffSummary, fetchDirectory]
+  );
+
+  const searchRootPath = dirData?.path || currentPath || '.';
+
+  const handleWorkspaceSearch = useCallback(
+    (params: WorkspaceSearchParams) => api.searchWorkspace(searchRootPath, params),
+    [searchRootPath]
+  );
+
+  const handleJumpToSearchResult = useCallback(
+    (absPath: string, line: number) => {
+      const lastSlash = absPath.lastIndexOf('/');
+      const parentDir = lastSlash > 0 ? absPath.slice(0, lastSlash) : '/';
+      if (parentDir && parentDir !== currentPath) {
+        setCurrentPath(parentDir);
+        setPathDraft(parentDir);
+      }
+      setHighlightLine({ path: absPath, line, seq: ++jumpSeqRef.current });
+      onChangeView('files');
+      void fetchFileContent(absPath);
+      if (isSplitMode || (typeof window !== 'undefined' && window.innerWidth < 768)) {
+        setSearchOpen(false);
+      }
+    },
+    [currentPath, onChangeView, fetchFileContent, isSplitMode]
+  );
 
   const handlePathSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -382,6 +512,23 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
             </button>
           </form>
 
+          {/* Global Workspace Search Toggle */}
+          <button
+            type="button"
+            onClick={() => setSearchOpen((v) => !v)}
+            data-testid="explorer-search-toggle"
+            aria-pressed={searchOpen}
+            title="Search across workspace files (Ctrl/Cmd+Shift+F)"
+            className={`h-7 px-2 rounded-md border text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 ${
+              searchOpen
+                ? 'bg-[#0069ff] border-[#0080ff] text-white shadow-sm'
+                : 'bg-[#0b1017] hover:bg-[#1e2634] border-[#2d3540] text-[#cbd5e1] hover:text-white'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className={isSplitMode ? 'hidden xl:inline' : 'hidden sm:inline'}>Search</span>
+          </button>
+
           {activeSessionCwd && (
             <button
               type="button"
@@ -496,57 +643,92 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
         )}
       </div>
 
-      {/* Main Active Explorer View */}
-      {activeView === 'files' ? (
-        <FilesBrowserView
-          isSplitMode={isSplitMode}
-          dirData={dirData}
-          dirLoading={dirLoading}
-          dirError={dirError}
-          showHidden={showHidden}
-          onToggleShowHidden={() => setShowHidden((v) => !v)}
-          onRefreshDir={() => {
-            void fetchDirectory(currentPath, showHidden);
-            void fetchDiffSummary(currentPath, selectedRef);
-          }}
-          onNavigateDir={handleNavigateDir}
-          selectedFilePath={selectedFilePath}
-          fileData={fileData}
-          fileLoading={fileLoading}
-          fileError={fileError}
-          onSelectFile={handleSelectFileEntry}
-          onRetryFile={() => {
-            if (selectedFilePath) void fetchFileContent(selectedFilePath);
-          }}
-          changedFilesByRelPath={workingFilesMap}
-          changedFilesCount={workingFilesMap.size}
-          onOpenDiffs={handleOpenDiffs}
-        />
-      ) : (
-        <DiffsExplorerView
-          isActiveView={isVisible && activeView === 'diffs'}
-          isSplitMode={isSplitMode}
-          currentPath={currentPath}
-          summary={diffSummary}
-          summaryLoading={diffSummaryLoading}
-          summaryError={diffSummaryError}
-          selectedRef={selectedRef}
-          onSelectRef={(nextRef) => setSelectedRef(nextRef)}
-          onRefreshSummary={() => void fetchDiffSummary(currentPath, selectedRef)}
-          selectedFile={selectedDiffFile}
-          onSelectFile={(file) => setSelectedDiffFile(file)}
-          fileDiff={fileDiff}
-          fileDiffLoading={fileDiffLoading}
-          fileDiffError={fileDiffError}
-          onRetryFileDiff={() => {
-            if (selectedDiffFile && diffBasePath) {
-              void fetchFileDiff(diffBasePath, selectedDiffFile, selectedRef);
-            }
-          }}
-          onOpenFullFile={handleOpenFullFile}
-          onSwitchToFiles={() => onChangeView('files')}
-        />
-      )}
+      {/* Main Active Explorer View + Optional Global Search Drawer */}
+      <div className="flex-1 flex min-h-0 min-w-0 relative overflow-hidden">
+        {searchOpen && (
+          <div
+            data-testid="explorer-search-drawer"
+            className={`shrink-0 flex flex-col min-h-0 border-r border-[#262e3a] bg-[#0e141d] ${
+              isSplitMode ? 'w-full sm:w-80' : 'w-full md:w-80 lg:w-96'
+            }`}
+          >
+            <RepoSearchPanel
+              rootPath={searchRootPath}
+              onSearch={handleWorkspaceSearch}
+              onJumpToResult={handleJumpToSearchResult}
+              onClose={() => setSearchOpen(false)}
+              className="flex-1 min-h-0"
+            />
+          </div>
+        )}
+
+        <div className="flex-1 flex min-h-0 min-w-0">
+          {activeView === 'files' ? (
+            <FilesBrowserView
+              isSplitMode={isSplitMode}
+              dirData={dirData}
+              dirLoading={dirLoading}
+              dirError={dirError}
+              showHidden={showHidden}
+              onToggleShowHidden={() => setShowHidden((v) => !v)}
+              onRefreshDir={() => {
+                void fetchDirectory(currentPath, showHidden);
+                void fetchDiffSummary(currentPath, selectedRef);
+              }}
+              onNavigateDir={handleNavigateDir}
+              selectedFilePath={selectedFilePath}
+              fileData={fileData}
+              fileLoading={fileLoading}
+              fileError={fileError}
+              onSelectFile={(entry) => {
+                setHighlightLine(null);
+                handleSelectFileEntry(entry);
+              }}
+              onRetryFile={() => {
+                if (selectedFilePath) void fetchFileContent(selectedFilePath);
+              }}
+              onFileSaved={handleFileSaved}
+              highlightLine={highlightLine}
+              changedFilesByRelPath={workingFilesMap}
+              changedFilesCount={workingFilesMap.size}
+              onOpenDiffs={handleOpenDiffs}
+            />
+          ) : (
+            <DiffsExplorerView
+              isActiveView={isVisible && activeView === 'diffs'}
+              isSplitMode={isSplitMode}
+              currentPath={currentPath}
+              summary={diffSummary}
+              summaryLoading={diffSummaryLoading}
+              summaryError={diffSummaryError}
+              branchesData={branchesData}
+              diffScope={diffScope}
+              onChangeDiffScope={(nextScope) => setDiffScope(nextScope)}
+              selectedRef={selectedRef}
+              onSelectRef={(nextRef) => {
+                setSelectedRef(nextRef);
+                if (nextRef !== '') {
+                  setDiffScope('all');
+                }
+              }}
+              onRefreshSummary={() => void handleRefreshAllVcs()}
+              onRefreshAllVcs={handleRefreshAllVcs}
+              selectedFile={selectedDiffFile}
+              onSelectFile={(file) => setSelectedDiffFile(file)}
+              fileDiff={fileDiff}
+              fileDiffLoading={fileDiffLoading}
+              fileDiffError={fileDiffError}
+              onRetryFileDiff={() => {
+                if (selectedDiffFile && diffBasePath) {
+                  void fetchFileDiff(diffBasePath, selectedDiffFile, selectedRef, diffScope);
+                }
+              }}
+              onOpenFullFile={handleOpenFullFile}
+              onSwitchToFiles={() => onChangeView('files')}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 };

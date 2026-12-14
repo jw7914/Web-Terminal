@@ -7,23 +7,45 @@ import type {
 import type {
   AuthStatus,
   CreateSessionInput,
+  DiffScope,
   DiffSummaryResponse,
   FileDiffResponse,
   FileListResponse,
   FileReadResponse,
+  FileTailResponse,
+  FileWriteResponse,
   InviteCodeResponse,
   PasskeyInfo,
+  ServicesResponse,
   SessionInfo,
   SystemInfo,
+  UnsavedDiffPreviewResponse,
+  VcsActionResponse,
+  VcsBranchesResponse,
+  VcsHunkMode,
+  WorkspaceSearchParams,
+  WorkspaceSearchResponse,
 } from './types';
 
 export class ApiError extends Error {
   status: number;
+  currentMtimeMs?: number;
+  isBinary?: boolean;
 
-  constructor(message: string, status: number) {
+  constructor(
+    message: string,
+    status: number,
+    extra?: { currentMtimeMs?: number; isBinary?: boolean }
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    if (extra?.currentMtimeMs !== undefined) {
+      this.currentMtimeMs = extra.currentMtimeMs;
+    }
+    if (extra?.isBinary !== undefined) {
+      this.isBinary = extra.isBinary;
+    }
   }
 }
 
@@ -73,9 +95,21 @@ async function request<T>(
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
+    let extra: { currentMtimeMs?: number; isBinary?: boolean } | undefined;
     try {
-      const data = (await res.json()) as { error?: string; message?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        message?: string;
+        currentMtimeMs?: number;
+        isBinary?: boolean;
+      };
       message = data.error || data.message || message;
+      if (data.currentMtimeMs !== undefined || data.isBinary !== undefined) {
+        extra = {
+          currentMtimeMs: data.currentMtimeMs,
+          isBinary: data.isBinary,
+        };
+      }
     } catch {
       // ignore non-json error body
     }
@@ -84,7 +118,7 @@ async function request<T>(
       unauthorizedHandler?.();
     }
 
-    throw new ApiError(message, res.status);
+    throw new ApiError(message, res.status, extra);
   }
   return (await res.json()) as T;
 }
@@ -258,7 +292,8 @@ export const api = {
     dirPath: string,
     file: string,
     ref?: string,
-    context = 3
+    context = 3,
+    scope?: DiffScope
   ): Promise<FileDiffResponse> => {
     const params = new URLSearchParams({
       path: dirPath,
@@ -268,6 +303,143 @@ export const api = {
     if (ref) {
       params.set('ref', ref);
     }
+    if (scope && scope !== 'all') {
+      params.set('scope', scope);
+    }
     return request<FileDiffResponse>(`/api/diffs/file?${params.toString()}`);
   },
+
+  writeFile: (
+    filePath: string,
+    content: string,
+    expectedMtimeMs?: number | null
+  ): Promise<FileWriteResponse> => {
+    const body: { path: string; content: string; expectedMtimeMs?: number } = {
+      path: filePath,
+      content,
+    };
+    if (expectedMtimeMs !== null && expectedMtimeMs !== undefined) {
+      body.expectedMtimeMs = expectedMtimeMs;
+    }
+    return request<FileWriteResponse>('/api/files/write', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  previewFileDiff: (filePath: string, content: string): Promise<UnsavedDiffPreviewResponse> =>
+    request<UnsavedDiffPreviewResponse>('/api/files/preview-diff', {
+      method: 'POST',
+      body: JSON.stringify({ path: filePath, content }),
+    }),
+
+  getRawFileUrl: (filePath: string): string => {
+    const params = new URLSearchParams({ path: filePath });
+    const token = getAuthToken();
+    if (token) {
+      params.set('token', token);
+    }
+    return `/api/files/raw?${params.toString()}`;
+  },
+
+  tailFile: (
+    filePath: string,
+    offset: number | null = null,
+    lines = 300
+  ): Promise<FileTailResponse> => {
+    const params = new URLSearchParams({ path: filePath, lines: String(lines) });
+    if (offset !== null && Number.isFinite(offset)) {
+      params.set('offset', String(offset));
+    }
+    return request<FileTailResponse>(`/api/files/tail?${params.toString()}`);
+  },
+
+  searchWorkspace: (
+    rootPath: string,
+    search: WorkspaceSearchParams,
+    maxResults = 200
+  ): Promise<WorkspaceSearchResponse> => {
+    const params = new URLSearchParams({
+      path: rootPath,
+      q: search.query,
+      regex: search.isRegex ? 'true' : 'false',
+      caseSensitive: search.caseSensitive ? 'true' : 'false',
+      maxResults: String(maxResults),
+    });
+    if (search.glob.trim()) {
+      params.set('glob', search.glob.trim());
+    }
+    return request<WorkspaceSearchResponse>(`/api/search?${params.toString()}`);
+  },
+
+  // Interactive VCS (Git / jj) Actions
+  getVcsBranches: (dirPath?: string): Promise<VcsBranchesResponse> => {
+    const params = new URLSearchParams();
+    if (dirPath) {
+      params.set('path', dirPath);
+    }
+    const qs = params.toString();
+    return request<VcsBranchesResponse>(qs ? `/api/vcs/branches?${qs}` : '/api/vcs/branches');
+  },
+
+  stageFile: (dirPath: string, file: string): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/stage', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, file }),
+    }),
+
+  unstageFile: (dirPath: string, file: string): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/unstage', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, file }),
+    }),
+
+  applyHunkPatch: (
+    dirPath: string,
+    file: string,
+    patch: string,
+    mode: VcsHunkMode
+  ): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/hunk', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, file, patch, mode }),
+    }),
+
+  discardFile: (dirPath: string, file: string): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/discard', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, file }),
+    }),
+
+  switchBranch: (dirPath: string, name: string, create = false): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/branch', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, name, create }),
+    }),
+
+  commitChanges: (
+    dirPath: string,
+    message: string,
+    stageAll = false
+  ): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/commit', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, message, stageAll }),
+    }),
+
+  pullRepo: (dirPath: string): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/pull', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath }),
+    }),
+
+  pushRepo: (dirPath: string, branch?: string): Promise<VcsActionResponse> =>
+    request<VcsActionResponse>('/api/vcs/push', {
+      method: 'POST',
+      body: JSON.stringify({ path: dirPath, ...(branch ? { branch } : {}) }),
+    }),
+
+  // Quick Service Switcher (Flame UI discovery)
+  getServices: (refresh = false): Promise<ServicesResponse> =>
+    request<ServicesResponse>(refresh ? '/api/services?refresh=1' : '/api/services'),
 };

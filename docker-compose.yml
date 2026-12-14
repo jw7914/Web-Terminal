@@ -22,6 +22,8 @@ services:
       TERMINAL_GUI_TOKEN: "${TERMINAL_GUI_TOKEN:-}"
       MONGODB_URI: "${MONGODB_URI:-}"
       MONGODB_DB: "${MONGODB_DB:-web_terminal}"
+      FLAME_API_URL: "${FLAME_API_URL:-}"
+      FLAME_DASHBOARD_URL: "${FLAME_DASHBOARD_URL:-}"
     volumes:
       - web-terminal-data:/app/data
       # Optional: mount a host workspace directory into the container shell home
