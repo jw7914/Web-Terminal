@@ -161,105 +161,6 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
 
         <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
 
-        {/* Workspace View Switcher: Terminal | Files | Diffs + Split */}
-        <div
-          role="tablist"
-          aria-label="Workspace mode"
-          data-testid="workspace-view-switcher"
-          className="inline-flex items-center rounded-md bg-[#11161e] border border-[#2d3540] p-0.5 shrink-0"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!explorerSplit && activeView === 'terminal'}
-            data-testid="view-tab-terminal"
-            onClick={() => onChangeView('terminal')}
-            title={
-              explorerSplit
-                ? 'Switch to full-width Terminal (close Explorer split)'
-                : 'Live Terminal Console'
-            }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-              !explorerSplit && activeView === 'terminal'
-                ? 'bg-[#0069ff] text-white shadow-sm'
-                : explorerSplit
-                  ? 'bg-[#0069ff]/20 text-[#93c5fd] hover:bg-[#0069ff]/30'
-                  : 'text-[#94a3b8] hover:text-[#e2e8f0]'
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Terminal</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={
-              explorerSplit ? explorerTab === 'files' : activeView === 'files'
-            }
-            data-testid="view-tab-files"
-            onClick={() => onChangeView('files')}
-            title={
-              explorerSplit
-                ? 'Show Files in split pane'
-                : 'Browse and inspect files'
-            }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-              (explorerSplit ? explorerTab === 'files' : activeView === 'files')
-                ? 'bg-[#0069ff] text-white shadow-sm'
-                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
-            }`}
-          >
-            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-            <span>Files</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={
-              explorerSplit ? explorerTab === 'diffs' : activeView === 'diffs'
-            }
-            data-testid="view-tab-diffs"
-            onClick={() => onChangeView('diffs')}
-            title={
-              explorerSplit
-                ? 'Show Diffs in split pane'
-                : 'Traverse repository diffs and commits'
-            }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-              (explorerSplit ? explorerTab === 'diffs' : activeView === 'diffs')
-                ? 'bg-[#0069ff] text-white shadow-sm'
-                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
-            }`}
-          >
-            <GitCompareArrows className="w-3.5 h-3.5 shrink-0" />
-            <span>Diffs</span>
-          </button>
-
-          <div className="h-3.5 w-px bg-[#2d3540] mx-0.5 shrink-0" />
-
-          <button
-            type="button"
-            aria-pressed={explorerSplit}
-            data-testid="view-tab-split"
-            onClick={onToggleExplorerSplit}
-            title={
-              explorerSplit
-                ? 'Close Terminal + Files/Diffs split pane'
-                : 'Split pane: Terminal side-by-side with Files & Diffs'
-            }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors ${
-              explorerSplit
-                ? 'bg-[#0069ff] text-white shadow-sm'
-                : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1e2633]'
-            }`}
-          >
-            <PanelRight className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden md:inline">Split</span>
-          </button>
-        </div>
-
-        <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
-
         {/* Compact Session Tabs */}
         <div
           role="tablist"
@@ -414,7 +315,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
         </div>
       </div>
 
-      {/* Right: Compact Live Status + Dims + Icon-only Quick Actions */}
+      {/* Right: Live Status + Quick Actions + Workspace View Switcher */}
       <div className="flex items-center gap-1 shrink-0">
         {/* Connection Status Pill */}
         <div className="flex items-center gap-1.5 mr-0.5">
@@ -424,10 +325,10 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#15cd72]/15 text-[#4ade80] border border-[#15cd72]/30 whitespace-nowrap"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[#15cd72]" />
-              <span className="hidden sm:inline">Connected</span>
+              <span className="hidden xl:inline">Connected</span>
               {activePaneStatus?.latencyMs != null && (
                 <span className="font-mono text-[10px] opacity-85">
-                  <span className="hidden sm:inline">• </span>
+                  <span className="hidden xl:inline">• </span>
                   {activePaneStatus.latencyMs}ms
                 </span>
               )}
@@ -438,7 +339,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-400/30 whitespace-nowrap"
             >
               <RefreshCw className="w-3 h-3 animate-spin" />
-              <span className="hidden sm:inline">
+              <span className="hidden xl:inline">
                 {connState === 'connecting' ? 'Connecting...' : 'Reconnecting...'}
               </span>
             </span>
@@ -614,6 +515,105 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
             <Maximize2 className="w-3.5 h-3.5" />
           )}
         </button>
+
+        <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
+
+        {/* Workspace View Switcher: Terminal | Files | Diffs + Split */}
+        <div
+          role="tablist"
+          aria-label="Workspace mode"
+          data-testid="workspace-view-switcher"
+          className="inline-flex items-center rounded-md bg-[#11161e] border border-[#2d3540] p-0.5 shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!explorerSplit && activeView === 'terminal'}
+            data-testid="view-tab-terminal"
+            onClick={() => onChangeView('terminal')}
+            title={
+              explorerSplit
+                ? 'Switch to full-width Terminal (close Explorer split)'
+                : 'Live Terminal Console'
+            }
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+              !explorerSplit && activeView === 'terminal'
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : explorerSplit
+                  ? 'bg-[#0069ff]/20 text-[#93c5fd] hover:bg-[#0069ff]/30'
+                  : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">Terminal</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={
+              explorerSplit ? explorerTab === 'files' : activeView === 'files'
+            }
+            data-testid="view-tab-files"
+            onClick={() => onChangeView('files')}
+            title={
+              explorerSplit
+                ? 'Show Files in split pane'
+                : 'Browse and inspect files'
+            }
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+              (explorerSplit ? explorerTab === 'files' : activeView === 'files')
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Files</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={
+              explorerSplit ? explorerTab === 'diffs' : activeView === 'diffs'
+            }
+            data-testid="view-tab-diffs"
+            onClick={() => onChangeView('diffs')}
+            title={
+              explorerSplit
+                ? 'Show Diffs in split pane'
+                : 'Traverse repository diffs and commits'
+            }
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+              (explorerSplit ? explorerTab === 'diffs' : activeView === 'diffs')
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+            }`}
+          >
+            <GitCompareArrows className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Diffs</span>
+          </button>
+
+          <div className="h-3.5 w-px bg-[#2d3540] mx-0.5 shrink-0" />
+
+          <button
+            type="button"
+            aria-pressed={explorerSplit}
+            data-testid="view-tab-split"
+            onClick={onToggleExplorerSplit}
+            title={
+              explorerSplit
+                ? 'Close Terminal + Files/Diffs split pane'
+                : 'Split pane: Terminal side-by-side with Files & Diffs'
+            }
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors ${
+              explorerSplit
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1e2633]'
+            }`}
+          >
+            <PanelRight className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Split</span>
+          </button>
+        </div>
       </div>
     </header>
   );
