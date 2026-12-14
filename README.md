@@ -6,9 +6,10 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 
 - **Real Interactive Shells (`node-pty`)** — Full Linux PTY sessions over WebSockets with automatic terminal resize, 30-second keepalive heartbeats, and clean reconnect handling.
 - **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar (`Alt+B` or `Ctrl+Shift+B`) showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
-- **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
+- **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, optional Flame UI Quick Service Switcher, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
+- **Quick Service Switcher (Flame UI)** — Optional 9-dot app launcher in the top bar wired to a Flame UI instance (`FLAME_API_URL`), showing pinned homelab services with live online/degraded/offline health dots, latency tooltips, instant search, keyboard navigation, and a direct link to the Flame dashboard.
 - **Drag-and-Drop Terminal Split Views** — Drag any session tab, sidebar item, or split pane header over the terminal workspace to split **Left**, **Right**, **Top**, or **Bottom**, **Swap Panes**, toggle horizontal/vertical orientation, and resize panes (`20%–80%`, double-click divider to reset `50/50`).
-- **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, and a syntax-highlighted code viewer; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with keyboard shortcuts.
+- **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, global workspace search (`rg` with Node fallback), inline code editing with pre-save diff preview and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
 - **Resizable Terminal + Files/Diffs Split Pane** — Keep a live interactive shell on the left and the Files or Diffs explorer on the right with a draggable divider (`25%–75%`) and instant one-click expand/close.
 - **MongoDB Session Persistence** — Persists terminal sessions (names, working directories, scrollback history, tab order, and exited status) to MongoDB so sessions automatically restore across server restarts, with graceful in-memory fallback when MongoDB is unavailable.
 - **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads, reconnects, and server restarts.
@@ -26,29 +27,13 @@ The main **Terminal** workspace pairs live `xterm.js` shells with a collapsible 
 
 ![Terminal Console with telemetry sidebar and session tabs](./docs/screenshots/terminal-console.png)
 
-### 2. Files Explorer & Syntax-Highlighted Viewer
+### 2. Quick Service Switcher (Flame UI)
 
-Click **Files** in the top-right workspace switcher to inspect directories and source files on the host. Use the editable path bar, clickable breadcrumbs, or **Sync CWD** to jump straight to your active shell's working directory. Filter filenames live, toggle hidden dotfiles, view syntax-highlighted source with line numbers and word-wrap, copy file paths/contents, or click **Open Diffs** when a `git`/`jj` repository is detected.
+When `FLAME_API_URL` is configured, a compact 9-dot app launcher appears in the top-left navbar next to the sidebar toggle. Click it to view your pinned Flame UI homelab apps with live `online`/`degraded`/`offline` status dots, latency tooltips, instant search filtering, keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), a **Current** badge on the active host, and a direct link to the Flame dashboard.
 
-![Files Explorer browsing repository directories and syntax-highlighted code](./docs/screenshots/files-explorer.png)
+![Quick Service Switcher popover showing homelab services and live health](./docs/screenshots/service-switcher.png)
 
-### 3. Diffs Traversal (`git` & `jj`)
-
-Switch to **Diffs** to review uncommitted working-tree edits or browse recent commits from the revision dropdown (`git` and Jujutsu `jj` repositories are auto-detected). Toggle between **Unified** and **Split** diff layouts, filter changed files, copy raw patches, or jump straight to **View Full File**. Navigate diffs quickly from the keyboard:
-
-- `]` or `j` — Next diff hunk
-- `[` or `k` — Previous diff hunk
-- `n` / `p` — Next / previous changed file
-
-![Diffs Explorer traversing commit hunks with unified diff view](./docs/screenshots/diffs-traversal.png)
-
-### 4. Terminal + Files/Diffs Split Pane
-
-Click **Split** in the top-right workspace switcher (or inside the explorer header) to keep a live terminal on the left while browsing files or inspecting diffs on the right. Drag the center divider to resize the split (`25%–75%`, persisted across reloads), double-click the divider to reset to `50/50`, or use the expand/close controls to return to a full-width view.
-
-![Side-by-side Split Pane with live Terminal and Diffs Explorer](./docs/screenshots/split-terminal-explorer.png)
-
-### 5. Drag-and-Drop Terminal Split Views
+### 3. Drag-and-Drop Terminal Split Views
 
 Drag any terminal tab from the top bar, session row from the sidebar, or grip handle on an active split pane header over the terminal workspace to display VS Code-style drop zones:
 
@@ -59,6 +44,58 @@ Drag any terminal tab from the top bar, session row from the sidebar, or grip ha
 Once split, drag the center divider (or focus it and use arrow keys, `Home`, or `0`) to resize between `20%–80%`, double-click to reset `50/50`, or click the orientation icon in the pane header to switch between horizontal and vertical splits.
 
 ![Drag-and-drop split terminal views with live drop zone preview](./docs/screenshots/drag-drop-terminal-split.png)
+
+### 4. Files Explorer & Syntax-Highlighted Viewer
+
+Click **Files** in the top-right workspace switcher to inspect directories and source files on the host. Use the editable path bar, clickable breadcrumbs, or **Sync CWD** to jump straight to your active shell's working directory. Filter filenames live, toggle hidden dotfiles, view syntax-highlighted source with line numbers and word-wrap, preview images and sandboxed SVGs (`Fit` / `100%`), copy file paths/contents, or click **Open Diffs** when a `git`/`jj` repository is detected.
+
+![Files Explorer browsing repository directories and syntax-highlighted code](./docs/screenshots/files-explorer.png)
+
+### 5. Global Workspace Search
+
+Click **Search** in the explorer bar (or press `Ctrl+Shift+F` / `Cmd+Shift+F` while focused outside the terminal) to open the workspace search drawer powered by `ripgrep` (`rg`) with an automatic async Node fallback. Toggle **Regex** (`.*`), **Match Case** (`Aa`), or file **Glob** filters, then click any grouped `file:line` match to jump straight to and highlight that exact line in the code viewer.
+
+![Global Workspace Search drawer jumping to a highlighted source line](./docs/screenshots/repo-search.png)
+
+### 6. Inline Code Editor & Pre-Save Diff Preview
+
+Click **Edit** on any text file to make quick fixes directly in the browser with a line-numbered editor, `Tab` indentation, and `Ctrl+S` / `Cmd+S` atomic saving protected by optimistic-concurrency (`409`) conflict detection. Click **Preview Diff** at any time to review `+`/`-` hunks against the file on disk before saving, or **Revert** to discard unsaved edits.
+
+![Inline Code Editor showing pre-save unified diff preview](./docs/screenshots/inline-code-editor.png)
+
+### 7. Markdown Preview
+
+Opening any `.md`, `.mdx`, or `.markdown` file renders a clean dark-mode **Preview** by default — complete with formatted headings, tables, blockquotes, task lists, and syntax-highlighted fenced code blocks with one-click copy. Switch seamlessly between **Preview**, **Source**, and **Edit** from the file viewer header.
+
+![Formatted Markdown Preview inside the Files Explorer](./docs/screenshots/markdown-preview.png)
+
+### 8. Live Log Tail (`tail -f`) Viewer
+
+Opening `.log` files (or clicking **Tail** on any text file) activates incremental live streaming with automatic file-rotation detection. Severity levels (`ERROR`, `WARN`, `INFO`, `DEBUG`) are color-highlighted automatically, alongside live regex/text line filtering, **Pause / Resume**, **Auto-scroll**, line wrap, clear, and copy controls.
+
+![Live Log Tail viewer with severity highlighting and filter bar](./docs/screenshots/log-tail-viewer.png)
+
+### 9. Diffs Traversal (`git` & `jj`)
+
+Switch to **Diffs** to review uncommitted working-tree edits or browse recent commits from the revision dropdown (`git` and Jujutsu `jj` repositories are auto-detected). Toggle between **Unified** and **Split** diff layouts, filter changed files, copy raw patches, or jump straight to **View Full File**. Navigate diffs quickly from the keyboard:
+
+- `]` or `j` — Next diff hunk
+- `[` or `k` — Previous diff hunk
+- `n` / `p` — Next / previous changed file
+
+![Diffs Explorer traversing commit hunks with unified diff view](./docs/screenshots/diffs-traversal.png)
+
+### 10. Interactive Git / `jj` Staging, Hunks & Commits
+
+In **Working Tree** mode, manage your repository without leaving the Diffs view: switch or create branches/bookmarks from the top bar, run **Pull** or **Push**, filter diffs by `All | Staged | Unstaged`, **Stage / Unstage / Discard** individual files or individual diff hunks (`Stage Hunk` / `Discard`), and write commit messages directly in the collapsible **Commit Changes** composer (`Ctrl+Enter` / `Cmd+Enter`).
+
+![Interactive Git actions with branch switcher, commit composer, and hunk staging](./docs/screenshots/interactive-git-actions.png)
+
+### 11. Terminal + Files/Diffs Split Pane
+
+Click **Split** in the top-right workspace switcher (or inside the explorer header) to keep a live terminal on the left while browsing files or inspecting diffs on the right. Drag the center divider to resize the split (`25%–75%`, persisted across reloads), double-click the divider to reset to `50/50`, or use the expand/close controls to return to a full-width view.
+
+![Side-by-side Split Pane with live Terminal and Diffs Explorer](./docs/screenshots/split-terminal-explorer.png)
 
 ## Quick Start — Docker Compose
 
@@ -253,6 +290,8 @@ To keep a host-level installation running automatically in the background across
 | `TERMINAL_GUI_TOKEN` | *(disabled)* | Optional shared auth token accepted via `Authorization: Bearer <token>` or `?token=<token>` for scripts/automation |
 | `MONGODB_URI` | `mongodb://127.0.0.1:27017` | MongoDB connection URI for persistent terminal sessions (`false`/`none` to disable and use in-memory only) |
 | `MONGODB_DB` | `web_terminal` | MongoDB database name used to store persisted terminal sessions (`sessions` collection) |
+| `FLAME_API_URL` | *(disabled)* | Optional Flame UI base URL (e.g. `http://127.0.0.1:5005`) to enable the top-bar Quick Service Switcher |
+| `FLAME_DASHBOARD_URL` | *(unset)* | Optional public Flame UI URL (e.g. `https://start.example.com`) linked in the Quick Service Switcher footer |
 | `SHELL` | System `$SHELL` (fallback `/bin/bash`, `/bin/sh`) | Default shell executable spawned for new PTY sessions |
 
 ## Security Note
@@ -274,6 +313,7 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 - `GET /api/auth/passkeys` & `DELETE /api/auth/passkeys/:id` — List or revoke registered passkeys (protected)
 - `POST /api/auth/invite` — Generate a 15-minute single-use device invite code (protected)
 - `GET /api/system` — Host OS, IP addresses, CPU, memory, disk, and load metrics (protected)
+- `GET /api/services` — Discover homelab services & live health status from Flame UI when `FLAME_API_URL` is configured (`?refresh=1` to bypass cache) (protected)
 - `GET /api/sessions` — List active and exited PTY sessions (protected)
 - `POST /api/sessions` — Create a new shell or `tmux`-attached PTY session (protected)
 - `PUT /api/sessions/reorder` — Persist custom session tab order (protected)
@@ -282,7 +322,13 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 - `GET /api/sessions/:id/transcript` — Download ANSI-stripped session scrollback `.txt` (protected)
 - `GET /api/tmux` — Discover existing `tmux` sessions (protected)
 - `GET /api/files/list` — List directory contents, parent path, and VCS repo metadata (`?path=...&showHidden=true`) (protected)
-- `GET /api/files/read` — Read text file contents with language hint, binary detection, and size limit (`?path=...&maxBytes=...`) (protected)
+- `GET /api/files/read` — Read text file contents with language hint, `mtimeMs`, binary detection, and size limit (`?path=...&maxBytes=...`) (protected)
+- `PUT /api/files/write` — Atomically save text file contents with optional `expectedMtimeMs` optimistic-concurrency (`409`) check (protected)
+- `POST /api/files/preview-diff` — Compute structured unified diff preview for unsaved edits before saving (protected)
+- `GET /api/files/raw` — Stream image/SVG previews with `nosniff` and strict SVG `Content-Security-Policy` sandboxing (`?path=...`) (protected)
+- `GET /api/files/tail` — Incremental `tail -f` log reader with byte offset tracking and rotation/truncation reset (`?path=...&offset=...&lines=...`) (protected)
+- `GET /api/search` — Fast workspace text/regex/glob search via `rg` with async Node fallback (`?path=...&q=...&regex=...&caseSensitive=...&glob=...`) (protected)
 - `GET /api/diffs/summary` — Detect `git`/`jj` repository, list recent commits, and summarize changed files for working tree or a revision (`?path=...&ref=...&limit=...`) (protected)
-- `GET /api/diffs/file` — Fetch parsed diff hunks and raw unified diff for a repo-relative file (`?path=...&file=...&ref=...&context=3`) (protected)
+- `GET /api/diffs/file` — Fetch parsed diff hunks and raw unified diff for a repo-relative file (`?path=...&file=...&ref=...&context=3&scope=all|staged|unstaged`) (protected)
+- `GET /api/vcs/branches` & `POST /api/vcs/{stage,unstage,hunk,discard,branch,commit,pull,push}` — Interactive `git` / `jj` repository actions (protected)
 - `WS /ws/terminal/:id` — Interactive JSON WebSocket PTY bridge (protected; rejects unauthenticated upgrades with `401`)
