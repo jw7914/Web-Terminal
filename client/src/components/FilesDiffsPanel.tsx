@@ -5,6 +5,9 @@ import {
   FolderSync,
   ArrowRight,
   GitBranch,
+  Maximize2,
+  PanelRight,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -23,17 +26,25 @@ import { buildBreadcrumbs } from './files/fileUiHelpers';
 interface FilesDiffsPanelProps {
   activeView: Exclude<WorkspaceView, 'terminal'>;
   isVisible: boolean;
+  isSplitMode: boolean;
   activeSessionCwd: string;
   activeSessionName?: string;
   onChangeView: (view: WorkspaceView) => void;
+  onToggleSplitMode: () => void;
+  onExpandExplorer: () => void;
+  onCloseExplorer: () => void;
 }
 
 export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   activeView,
   isVisible,
+  isSplitMode,
   activeSessionCwd,
   activeSessionName,
   onChangeView,
+  onToggleSplitMode,
+  onExpandExplorer,
+  onCloseExplorer,
 }) => {
   // Navigation path state
   const [currentPath, setCurrentPath] = useState<string>(activeSessionCwd || '');
@@ -320,12 +331,17 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   return (
     <div
       data-testid="files-diffs-panel"
-      className={isVisible ? 'flex-1 flex flex-col min-h-0 min-w-0 bg-[#0b1017] text-[#e2e8f0]' : 'hidden'}
+      data-split={isSplitMode ? 'true' : 'false'}
+      className={
+        isVisible
+          ? 'flex-1 flex flex-col min-h-0 min-w-0 bg-[#0b1017] text-[#e2e8f0] overflow-hidden'
+          : 'hidden'
+      }
     >
       {/* Shared Explorer Path & Navigation Header */}
       <div className="bg-[#141922] border-b border-[#262e3a] shrink-0">
-        {/* Row 1: Up + Editable Path Bar + Sync Terminal CWD + Repo Indicator */}
-        <div className="px-3 py-1.5 flex items-center gap-2">
+        {/* Row 1: Up + Editable Path Bar + Sync Terminal CWD + Repo Indicator + Split/Expand/Close */}
+        <div className="px-2.5 py-1.5 flex items-center gap-1.5">
           <button
             type="button"
             disabled={!dirData?.parentPath}
@@ -338,7 +354,7 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
             <CornerLeftUp className="w-3.5 h-3.5" />
           </button>
 
-          <form onSubmit={handlePathSubmit} className="flex-1 flex items-center gap-1.5 min-w-0">
+          <form onSubmit={handlePathSubmit} className="flex-1 flex items-center gap-1 min-w-0">
             <input
               type="text"
               value={pathDraft}
@@ -359,9 +375,9 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
               data-testid="explorer-path-go-btn"
               title="Navigate to path"
               aria-label="Go to path"
-              className="h-7 px-2.5 rounded-md bg-[#1e2634] hover:bg-[#2a3446] border border-[#2d3540] text-[11.5px] font-medium text-[#e2e8f0] inline-flex items-center gap-1 transition-colors shrink-0"
+              className="h-7 px-2 rounded-md bg-[#1e2634] hover:bg-[#2a3446] border border-[#2d3540] text-[11.5px] font-medium text-[#e2e8f0] inline-flex items-center gap-1 transition-colors shrink-0"
             >
-              <span>Go</span>
+              <span className={isSplitMode ? 'hidden xl:inline' : ''}>Go</span>
               <ArrowRight className="w-3 h-3 text-[#60a5fa]" />
             </button>
           </form>
@@ -372,14 +388,16 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
               onClick={handleSyncToCwd}
               data-testid="explorer-sync-cwd-btn"
               title={`Sync to active terminal (${activeSessionName || 'console'}): ${activeSessionCwd}`}
-              className={`h-7 px-2.5 rounded-md border text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 ${
+              className={`h-7 px-2 rounded-md border text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 ${
                 cwdDiffers
                   ? 'bg-[#0069ff]/20 hover:bg-[#0069ff]/30 border-[#0080ff]/50 text-[#93c5fd]'
                   : 'bg-[#0b1017] hover:bg-[#1e2634] border-[#2d3540] text-[#94a3b8] hover:text-[#e2e8f0]'
               }`}
             >
               <FolderSync className="w-3.5 h-3.5 text-[#3b9eff]" />
-              <span className="hidden sm:inline">Sync CWD</span>
+              <span className={isSplitMode ? 'hidden 2xl:inline' : 'hidden sm:inline'}>
+                Sync CWD
+              </span>
             </button>
           )}
 
@@ -388,7 +406,9 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
               type="button"
               onClick={() => onChangeView(activeView === 'diffs' ? 'files' : 'diffs')}
               title={`Repository root: ${dirData.repoRoot}`}
-              className="hidden lg:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-[#0b1017] hover:bg-[#1a2230] border border-[#2d3540] text-[11px] font-mono text-[#cbd5e1] transition-colors shrink-0"
+              className={`${
+                isSplitMode ? 'hidden 2xl:inline-flex' : 'hidden lg:inline-flex'
+              } items-center gap-1.5 h-7 px-2 rounded-md bg-[#0b1017] hover:bg-[#1a2230] border border-[#2d3540] text-[11px] font-mono text-[#cbd5e1] transition-colors shrink-0`}
             >
               <GitBranch className="w-3.5 h-3.5 text-[#3b9eff]" />
               <span className="uppercase text-[#60a5fa] font-semibold">{dirData.vcs}</span>
@@ -400,6 +420,45 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
                   {workingFilesMap.size}
                 </span>
               )}
+            </button>
+          )}
+
+          {/* Split / Expand / Close Split Controls */}
+          <div className="h-4 w-px bg-[#262e3a] mx-0.5 shrink-0" />
+          {isSplitMode ? (
+            <div className="inline-flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={onExpandExplorer}
+                data-testid="explorer-expand-btn"
+                title="Expand Files & Diffs to full width"
+                aria-label="Expand Explorer to full width"
+                className="h-7 w-7 inline-flex items-center justify-center rounded-md bg-[#0b1017] hover:bg-[#1e2634] border border-[#2d3540] text-[#94a3b8] hover:text-[#f1f5f9] transition-colors"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onCloseExplorer}
+                data-testid="explorer-close-split-btn"
+                title="Close split pane (return to full Terminal)"
+                aria-label="Close split pane"
+                className="h-7 w-7 inline-flex items-center justify-center rounded-md bg-[#0b1017] hover:bg-red-500/20 border border-[#2d3540] hover:border-red-400/40 text-[#94a3b8] hover:text-red-200 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onToggleSplitMode}
+              data-testid="explorer-enter-split-btn"
+              title="Open side-by-side split with Terminal"
+              aria-label="Split side-by-side with Terminal"
+              className="h-7 px-2 rounded-md bg-[#0b1017] hover:bg-[#0069ff]/20 border border-[#2d3540] hover:border-[#0080ff]/50 text-[#cbd5e1] hover:text-[#93c5fd] text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              <PanelRight className="w-3.5 h-3.5 text-[#3b9eff]" />
+              <span className="hidden sm:inline">Split</span>
             </button>
           )}
         </div>
@@ -440,6 +499,7 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
       {/* Main Active Explorer View */}
       {activeView === 'files' ? (
         <FilesBrowserView
+          isSplitMode={isSplitMode}
           dirData={dirData}
           dirLoading={dirLoading}
           dirError={dirError}
@@ -465,6 +525,7 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
       ) : (
         <DiffsExplorerView
           isActiveView={isVisible && activeView === 'diffs'}
+          isSplitMode={isSplitMode}
           currentPath={currentPath}
           summary={diffSummary}
           summaryLoading={diffSummaryLoading}

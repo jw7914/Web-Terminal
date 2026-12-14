@@ -17,6 +17,7 @@ import {
   Terminal,
   FolderOpen,
   GitCompareArrows,
+  PanelRight,
 } from 'lucide-react';
 import type { PaneStatus, SessionInfo, WorkspaceView } from '../types';
 
@@ -24,7 +25,10 @@ interface ConsoleToolbarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   activeView: WorkspaceView;
+  explorerSplit: boolean;
+  explorerTab: 'files' | 'diffs';
   onChangeView: (view: WorkspaceView) => void;
+  onToggleExplorerSplit: () => void;
   sessions: SessionInfo[];
   primarySessionId: string | null;
   secondarySessionId: string | null;
@@ -59,7 +63,10 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   sidebarOpen,
   onToggleSidebar,
   activeView,
+  explorerSplit,
+  explorerTab,
   onChangeView,
+  onToggleExplorerSplit,
   sessions,
   primarySessionId,
   secondarySessionId,
@@ -154,7 +161,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
 
         <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
 
-        {/* Workspace View Switcher: Terminal | Files | Diffs */}
+        {/* Workspace View Switcher: Terminal | Files | Diffs + Split */}
         <div
           role="tablist"
           aria-label="Workspace mode"
@@ -164,14 +171,20 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={activeView === 'terminal'}
+            aria-selected={!explorerSplit && activeView === 'terminal'}
             data-testid="view-tab-terminal"
             onClick={() => onChangeView('terminal')}
-            title="Live Terminal Console"
+            title={
+              explorerSplit
+                ? 'Switch to full-width Terminal (close Explorer split)'
+                : 'Live Terminal Console'
+            }
             className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-              activeView === 'terminal'
+              !explorerSplit && activeView === 'terminal'
                 ? 'bg-[#0069ff] text-white shadow-sm'
-                : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                : explorerSplit
+                  ? 'bg-[#0069ff]/20 text-[#93c5fd] hover:bg-[#0069ff]/30'
+                  : 'text-[#94a3b8] hover:text-[#e2e8f0]'
             }`}
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" />
@@ -180,12 +193,18 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={activeView === 'files'}
+            aria-selected={
+              explorerSplit ? explorerTab === 'files' : activeView === 'files'
+            }
             data-testid="view-tab-files"
             onClick={() => onChangeView('files')}
-            title="Browse and inspect files"
+            title={
+              explorerSplit
+                ? 'Show Files in split pane'
+                : 'Browse and inspect files'
+            }
             className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-              activeView === 'files'
+              (explorerSplit ? explorerTab === 'files' : activeView === 'files')
                 ? 'bg-[#0069ff] text-white shadow-sm'
                 : 'text-[#94a3b8] hover:text-[#e2e8f0]'
             }`}
@@ -196,18 +215,46 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={activeView === 'diffs'}
+            aria-selected={
+              explorerSplit ? explorerTab === 'diffs' : activeView === 'diffs'
+            }
             data-testid="view-tab-diffs"
             onClick={() => onChangeView('diffs')}
-            title="Traverse repository diffs and commits"
+            title={
+              explorerSplit
+                ? 'Show Diffs in split pane'
+                : 'Traverse repository diffs and commits'
+            }
             className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-              activeView === 'diffs'
+              (explorerSplit ? explorerTab === 'diffs' : activeView === 'diffs')
                 ? 'bg-[#0069ff] text-white shadow-sm'
                 : 'text-[#94a3b8] hover:text-[#e2e8f0]'
             }`}
           >
             <GitCompareArrows className="w-3.5 h-3.5 shrink-0" />
             <span>Diffs</span>
+          </button>
+
+          <div className="h-3.5 w-px bg-[#2d3540] mx-0.5 shrink-0" />
+
+          <button
+            type="button"
+            aria-pressed={explorerSplit}
+            data-testid="view-tab-split"
+            onClick={onToggleExplorerSplit}
+            title={
+              explorerSplit
+                ? 'Close Terminal + Files/Diffs split pane'
+                : 'Split pane: Terminal side-by-side with Files & Diffs'
+            }
+            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors ${
+              explorerSplit
+                ? 'bg-[#0069ff] text-white shadow-sm'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1e2633]'
+            }`}
+          >
+            <PanelRight className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">Split</span>
           </button>
         </div>
 
@@ -436,15 +483,19 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
 
         <div className="h-4 w-px bg-[#2d3540] mx-0.5 hidden sm:block" />
 
-        {activeView === 'terminal' && (
+        {(activeView === 'terminal' || explorerSplit) && (
           <>
-            {/* Split Pane */}
+            {/* Split Terminal Panes (2 side-by-side consoles) */}
             <button
               type="button"
               onClick={onToggleSplitMode}
               data-testid="split-pane-toggle"
-              title={splitMode ? 'Switch to single pane' : 'Split pane (2 side-by-side terminals)'}
-              aria-label={splitMode ? 'Switch to single pane' : 'Split pane'}
+              title={
+                splitMode
+                  ? 'Switch to single terminal pane'
+                  : 'Split terminal (2 side-by-side consoles)'
+              }
+              aria-label={splitMode ? 'Switch to single terminal pane' : 'Split terminal'}
               className={`p-1.5 rounded-md transition-colors ${
                 splitMode
                   ? 'bg-[#0069ff] text-white shadow-sm'

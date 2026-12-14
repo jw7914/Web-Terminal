@@ -18,6 +18,8 @@ import {
   AlertTriangle,
   FileWarning,
   FolderOpen,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import type { DiffSummaryResponse, FileDiffResponse } from '../../types';
 import { copyTextToClipboard } from '../../utils/format';
@@ -31,6 +33,7 @@ import {
 
 interface DiffsExplorerViewProps {
   isActiveView: boolean;
+  isSplitMode?: boolean;
   currentPath: string;
   summary: DiffSummaryResponse | null;
   summaryLoading: boolean;
@@ -53,11 +56,13 @@ function isEditableElement(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (target.isContentEditable) return true;
+  if (target.closest('.xterm')) return true;
   return Boolean(target.closest('[contenteditable="true"]'));
 }
 
 export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
   isActiveView,
+  isSplitMode = false,
   currentPath,
   summary,
   summaryLoading,
@@ -78,6 +83,7 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
   const [filterQuery, setFilterQuery] = useState('');
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [copiedDiff, setCopiedDiff] = useState(false);
+  const [filesListCollapsed, setFilesListCollapsed] = useState(false);
 
   const hunkRefs = useRef<Array<HTMLDivElement | null>>([]);
   const diffScrollRef = useRef<HTMLDivElement>(null);
@@ -222,8 +228,34 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
     >
       {/* Top Diff Traversal Toolbar */}
       <div className="px-3 py-2 bg-[#161c26] border-b border-[#262e3a] flex flex-wrap items-center justify-between gap-2 shrink-0">
-        {/* Left: VCS Badge + Commit Selector + Refresh */}
+        {/* Left: Files list toggle + VCS Badge + Commit Selector + Refresh */}
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          {summary?.repoRoot && files.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilesListCollapsed((v) => !v)}
+              data-testid="diff-files-sidebar-toggle"
+              title={filesListCollapsed ? 'Show changed files list' : 'Hide changed files list'}
+              aria-label={
+                filesListCollapsed ? 'Show changed files list' : 'Hide changed files list'
+              }
+              className={`h-7 px-2 rounded-md border inline-flex items-center gap-1.5 text-[11.5px] transition-colors shrink-0 ${
+                filesListCollapsed
+                  ? 'bg-[#0069ff]/20 border-[#0080ff]/45 text-[#93c5fd]'
+                  : 'bg-[#0b1017] border-[#2d3540] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1d2532]'
+              }`}
+            >
+              {filesListCollapsed ? (
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              ) : (
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              )}
+              {filesListCollapsed && (
+                <span className="font-mono text-[11px]">{files.length}</span>
+              )}
+            </button>
+          )}
+
           {summary?.vcs && (
             <span
               data-testid="diff-vcs-badge"
@@ -248,7 +280,11 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
               onChange={(e) => onSelectRef(e.target.value)}
               data-testid="diff-ref-select"
               aria-label="Select revision or working tree"
-              className="h-7 max-w-[320px] sm:max-w-[380px] px-2.5 rounded-md bg-[#0b1017] hover:bg-[#111824] border border-[#2d3540] focus:border-[#0080ff] focus:outline-none text-[12px] text-[#e2e8f0] font-mono truncate cursor-pointer transition-colors"
+              className={`h-7 px-2.5 rounded-md bg-[#0b1017] hover:bg-[#111824] border border-[#2d3540] focus:border-[#0080ff] focus:outline-none text-[12px] text-[#e2e8f0] font-mono truncate cursor-pointer transition-colors ${
+                isSplitMode
+                  ? 'max-w-[200px] xl:max-w-[260px]'
+                  : 'max-w-[320px] sm:max-w-[380px]'
+              }`}
             >
               <option value="" className="bg-[#121720] text-[#f1f5f9]">
                 Working Tree (uncommitted)
@@ -474,8 +510,14 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
         </div>
       ) : (
         <div className="flex-1 flex flex-col md:flex-row min-h-0 min-w-0">
-          {/* Left: Changed Files List */}
-          <aside className="w-full md:w-72 lg:w-80 h-56 md:h-auto shrink-0 bg-[#121720] border-b md:border-b-0 md:border-r border-[#262e3a] flex flex-col min-h-0">
+          {/* Left: Changed Files List (collapsible for compact split-pane reading) */}
+          {!filesListCollapsed && (
+            <aside
+              data-testid="diff-changed-files-sidebar"
+              className={`w-full h-52 md:h-auto shrink-0 bg-[#121720] border-b md:border-b-0 md:border-r border-[#262e3a] flex flex-col min-h-0 ${
+                isSplitMode ? 'md:w-52 xl:w-60' : 'md:w-72 lg:w-80'
+              }`}
+            >
             {/* Summary Stats Header */}
             <div className="px-3 py-2 border-b border-[#222a36] bg-[#141a24] flex items-center justify-between gap-2 text-[11.5px] shrink-0">
               <span className="font-semibold text-[#cbd5e1]">
@@ -617,7 +659,8 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
                 <kbd className="px-1 rounded bg-[#1b222e] text-[#94a3b8]">n</kbd>
               </span>
             </div>
-          </aside>
+            </aside>
+          )}
 
           {/* Right: File Diff Viewer */}
           <section

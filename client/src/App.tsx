@@ -26,6 +26,28 @@ const STORAGE_THEME_KEY = 'termocean_theme';
 const STORAGE_FONT_KEY = 'termocean_font_size';
 const STORAGE_SIDEBAR_KEY = 'termocean_sidebar_open';
 const STORAGE_SESSION_ORDER_KEY = 'web_terminal_session_order';
+const STORAGE_EXPLORER_SPLIT_RATIO_KEY = 'termocean_explorer_split_ratio';
+
+function loadSavedExplorerSplitRatio(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_EXPLORER_SPLIT_RATIO_KEY);
+    if (raw) {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed)) return clamp(parsed, 25, 75);
+    }
+  } catch {
+    // ignore
+  }
+  return 50;
+}
+
+function saveExplorerSplitRatio(ratio: number): void {
+  try {
+    localStorage.setItem(STORAGE_EXPLORER_SPLIT_RATIO_KEY, String(Math.round(ratio * 10) / 10));
+  } catch {
+    // ignore
+  }
+}
 
 function loadSavedSessionOrder(): string[] {
   try {
@@ -120,6 +142,14 @@ export const App: React.FC = () => {
   // Layout & pane state
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSavedSidebarOpen);
   const [activeView, setActiveView] = useState<WorkspaceView>('terminal');
+  const [explorerSplit, setExplorerSplit] = useState(false);
+  const [explorerSplitRatio, setExplorerSplitRatio] = useState<number>(
+    loadSavedExplorerSplitRatio
+  );
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const [isWideViewport, setIsWideViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [explorerMounted, setExplorerMounted] = useState(false);
   const [lastExplorerTab, setLastExplorerTab] = useState<'files' | 'diffs'>('files');
   const [splitMode, setSplitMode] = useState(false);
@@ -145,6 +175,11 @@ export const App: React.FC = () => {
   const primaryPaneRef = useRef<TerminalPaneHandle>(null);
   const secondaryPaneRef = useRef<TerminalPaneHandle>(null);
   const consoleCardRef = useRef<HTMLDivElement>(null);
+  const mainViewportRef = useRef<HTMLElement>(null);
+  const explorerSplitRatioRef = useRef<number>(explorerSplitRatio);
+  explorerSplitRatioRef.current = explorerSplitRatio;
+  const dragFitRafRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const bootstrappedRef = useRef(false);
   const isAuthorizedRef = useRef(false);
   const handlingUnauthorizedRef = useRef(false);
@@ -220,6 +255,7 @@ export const App: React.FC = () => {
     setSplitMode(false);
     setFocusedPane('primary');
     setActiveView('terminal');
+    setExplorerSplit(false);
     setExplorerMounted(false);
     setPaneStatuses({});
     setNewModalOpen(false);
@@ -411,35 +447,165 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isAuthorized, handleToggleSidebar]);
 
-  // Re-fit terminals smoothly immediately & after sidebar transition or view switch completes
+  // Track responsive lg breakpoint for horizontal vs stacked Explorer split layout
   useEffect(() => {
-    if (activeView !== 'terminal') return;
-    const raf = window.requestAnimationFrame(() => {
-      primaryPaneRef.current?.fit();
-      secondaryPaneRef.current?.fit();
-    });
-    const t1 = window.setTimeout(() => {
-      primaryPaneRef.current?.fit();
-      secondaryPaneRef.current?.fit();
-    }, 120);
-    const t2 = window.setTimeout(() => {
-      primaryPaneRef.current?.fit();
-      secondaryPaneRef.current?.fit();
-    }, 240);
+    const onResize = () => {
+      setIsWideViewport(window.innerWidth >= 1024);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const showTerminal = explorerSplit || activeView === 'terminal';
+  const showExplorer = explorerSplit || activeView !== 'terminal';
+  const activeExplorerTab: 'files' | 'diffs' =
+    activeView === 'files' || activeView === 'diffs' ? activeView : lastExplorerTab;
+
+  const fitTerminalsNow = useCallback(() => {
+    primaryPaneRef.current?.fit();
+    secondaryPaneRef.current?.fit();
+  }, []);
+
+  // Re-fit terminals smoothly immediately & after sidebar transition or layout switch completes
+  useEffect(() => {
+    if (!showTerminal) return;
+    const raf = window.requestAnimationFrame(fitTerminalsNow);
+    const t1 = window.setTimeout(fitTerminalsNow, 120);
+    const t2 = window.setTimeout(fitTerminalsNow, 240);
     return () => {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [sidebarOpen, splitMode, isFullscreen, activeView]);
+  }, [sidebarOpen, splitMode, isFullscreen, showTerminal, explorerSplit, isWideViewport, fitTerminalsNow]);
 
-  const handleChangeView = useCallback((nextView: WorkspaceView) => {
-    if (nextView === 'files' || nextView === 'diffs') {
+  const handleChangeView = useCallback(
+    (nextView: WorkspaceView) => {
+      if (nextView === 'terminal') {
+        setExplorerSplit(false);
+        setActiveView('terminal');
+        window.setTimeout(() => getActivePaneHandle()?.focus(), 30);
+        return;
+      }
       setExplorerMounted(true);
       setLastExplorerTab(nextView);
-    }
-    setActiveView(nextView);
+      setActiveView(nextView);
+    },
+    [getActivePaneHandle]
+  );
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
   }, []);
+
+  const handleToggleExplorerSplit = useCallback(() => {
+    if (explorerSplit) {
+      setExplorerSplit(false);
+      setActiveView('terminal');
+      window.setTimeout(() => getActivePaneHandle()?.focus(), 30);
+    } else {
+      setExplorerMounted(true);
+      setExplorerSplit(true);
+    }
+  }, [explorerSplit, getActivePaneHandle]);
+
+  const handleExpandExplorer = useCallback(() => {
+    setExplorerSplit(false);
+    setActiveView(activeExplorerTab);
+  }, [activeExplorerTab]);
+
+  const handleCloseExplorer = useCallback(() => {
+    setExplorerSplit(false);
+    setActiveView('terminal');
+    window.setTimeout(() => getActivePaneHandle()?.focus(), 30);
+  }, [getActivePaneHandle]);
+
+  const handleResetSplitRatio = useCallback(() => {
+    setExplorerSplitRatio(50);
+    saveExplorerSplitRatio(50);
+    window.requestAnimationFrame(fitTerminalsNow);
+    window.setTimeout(fitTerminalsNow, 60);
+  }, [fitTerminalsNow]);
+
+  const handleSplitPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const container = mainViewportRef.current;
+      if (!container) return;
+
+      setIsDraggingSplit(true);
+      const horizontal = window.innerWidth >= 1024;
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = horizontal ? 'col-resize' : 'row-resize';
+      document.body.style.userSelect = 'none';
+
+      const scheduleFit = () => {
+        if (dragFitRafRef.current !== null) return;
+        dragFitRafRef.current = window.requestAnimationFrame(() => {
+          dragFitRafRef.current = null;
+          fitTerminalsNow();
+        });
+      };
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const rect = container.getBoundingClientRect();
+        const rawPct = horizontal
+          ? ((moveEvent.clientX - rect.left) / Math.max(rect.width, 1)) * 100
+          : ((moveEvent.clientY - rect.top) / Math.max(rect.height, 1)) * 100;
+        const clamped = clamp(rawPct, 25, 75);
+        explorerSplitRatioRef.current = clamped;
+        setExplorerSplitRatio(clamped);
+        scheduleFit();
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        dragCleanupRef.current = null;
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        if (dragFitRafRef.current !== null) {
+          window.cancelAnimationFrame(dragFitRafRef.current);
+          dragFitRafRef.current = null;
+        }
+        setIsDraggingSplit(false);
+        saveExplorerSplitRatio(explorerSplitRatioRef.current);
+        window.requestAnimationFrame(fitTerminalsNow);
+        window.setTimeout(fitTerminalsNow, 80);
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+    },
+    [fitTerminalsNow]
+  );
+
+  const handleSplitDividerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const decKey = isWideViewport ? 'ArrowLeft' : 'ArrowUp';
+      const incKey = isWideViewport ? 'ArrowRight' : 'ArrowDown';
+      if (e.key === decKey || e.key === incKey) {
+        e.preventDefault();
+        const delta = e.key === decKey ? -2 : 2;
+        const next = clamp(explorerSplitRatioRef.current + delta, 25, 75);
+        explorerSplitRatioRef.current = next;
+        setExplorerSplitRatio(next);
+        saveExplorerSplitRatio(next);
+        window.requestAnimationFrame(fitTerminalsNow);
+      } else if (e.key === 'Home' || e.key === '0') {
+        e.preventDefault();
+        handleResetSplitRatio();
+      }
+    },
+    [isWideViewport, fitTerminalsNow, handleResetSplitRatio]
+  );
 
   // Session actions
   const handleCreateSession = useCallback(
@@ -476,14 +642,24 @@ export const App: React.FC = () => {
           setPrimarySessionId(created.id);
           setFocusedPane('primary');
         }
-        setActiveView('terminal');
+        if (!explorerSplit) {
+          setActiveView('terminal');
+        } else {
+          window.setTimeout(() => {
+            if (targetPane === 'secondary' || (splitMode && focusedPane === 'secondary')) {
+              secondaryPaneRef.current?.focus();
+            } else {
+              primaryPaneRef.current?.focus();
+            }
+          }, 30);
+        }
         return created;
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : 'Failed to create session');
         throw err;
       }
     },
-    [splitMode, focusedPane]
+    [splitMode, focusedPane, explorerSplit]
   );
 
   const handleQuickCreateSession = useCallback(() => {
@@ -492,7 +668,9 @@ export const App: React.FC = () => {
 
   const handleSelectSession = useCallback(
     (id: string) => {
-      setActiveView('terminal');
+      if (!explorerSplit) {
+        setActiveView('terminal');
+      }
       if (!splitMode) {
         setPrimarySessionId(id);
         setFocusedPane('primary');
@@ -515,12 +693,14 @@ export const App: React.FC = () => {
         setTimeout(() => primaryPaneRef.current?.focus(), 30);
       }
     },
-    [splitMode, primarySessionId, secondarySessionId, focusedPane]
+    [splitMode, primarySessionId, secondarySessionId, focusedPane, explorerSplit]
   );
 
   const handleOpenInSplit = useCallback(
     async (id: string) => {
-      setActiveView('terminal');
+      if (!explorerSplit) {
+        setActiveView('terminal');
+      }
       if (!primarySessionId) {
         setPrimarySessionId(id);
         return;
@@ -541,7 +721,7 @@ export const App: React.FC = () => {
         setFocusedPane('secondary');
       }
     },
-    [primarySessionId, sessions, handleCreateSession]
+    [primarySessionId, sessions, handleCreateSession, explorerSplit]
   );
 
   const handleToggleSplitMode = useCallback(async () => {
@@ -843,7 +1023,10 @@ export const App: React.FC = () => {
             sidebarOpen={sidebarOpen}
             onToggleSidebar={handleToggleSidebar}
             activeView={activeView}
+            explorerSplit={explorerSplit}
+            explorerTab={activeExplorerTab}
             onChangeView={handleChangeView}
+            onToggleExplorerSplit={handleToggleExplorerSplit}
             sessions={orderedSessions}
             primarySessionId={primarySessionId}
             secondarySessionId={secondarySessionId}
@@ -885,11 +1068,28 @@ export const App: React.FC = () => {
           )}
 
           {/* Edge-to-Edge Workspace Viewport (Terminal stays mounted when hidden!) */}
-          <main className="flex-1 flex min-h-0 min-w-0 relative p-0">
+          <main
+            ref={mainViewportRef}
+            data-split-mode={explorerSplit ? 'true' : 'false'}
+            className={`flex-1 flex min-h-0 min-w-0 relative p-0 overflow-hidden ${
+              explorerSplit ? (isWideViewport ? 'flex-row' : 'flex-col') : ''
+            }`}
+          >
             <div
               data-testid="terminal-workspace"
+              style={
+                showTerminal && explorerSplit
+                  ? isWideViewport
+                    ? { flexBasis: `${explorerSplitRatio}%`, width: `${explorerSplitRatio}%` }
+                    : { flexBasis: `${explorerSplitRatio}%`, height: `${explorerSplitRatio}%` }
+                  : undefined
+              }
               className={
-                activeView === 'terminal' ? 'flex-1 flex min-h-0 min-w-0' : 'hidden'
+                !showTerminal
+                  ? 'hidden'
+                  : explorerSplit
+                    ? 'shrink-0 flex min-h-0 min-w-0 overflow-hidden'
+                    : 'flex-1 flex min-h-0 min-w-0 overflow-hidden'
               }
             >
               {initialLoading ? (
@@ -966,13 +1166,55 @@ export const App: React.FC = () => {
               )}
             </div>
 
+            {/* Draggable Split Divider (Terminal <-> Files & Diffs) */}
+            {explorerSplit && (
+              <div
+                role="separator"
+                tabIndex={0}
+                aria-orientation={isWideViewport ? 'vertical' : 'horizontal'}
+                aria-label="Resize Terminal and Files/Diffs split pane"
+                aria-valuenow={Math.round(explorerSplitRatio)}
+                aria-valuemin={25}
+                aria-valuemax={75}
+                data-testid="explorer-split-divider"
+                title="Drag to resize • Double-click to reset 50/50"
+                onPointerDown={handleSplitPointerDown}
+                onDoubleClick={handleResetSplitRatio}
+                onKeyDown={handleSplitDividerKeyDown}
+                className={`group shrink-0 select-none touch-none flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#0080ff] ${
+                  isWideViewport
+                    ? 'w-1.5 cursor-col-resize border-x border-[#1e2634]'
+                    : 'h-1.5 cursor-row-resize border-y border-[#1e2634]'
+                } ${
+                  isDraggingSplit
+                    ? 'bg-[#0069ff]/45 border-[#0080ff]'
+                    : 'bg-[#121824] hover:bg-[#0069ff]/30'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`rounded-full transition-colors ${
+                    isWideViewport ? 'w-0.5 h-8' : 'h-0.5 w-8'
+                  } ${
+                    isDraggingSplit
+                      ? 'bg-[#60a5fa]'
+                      : 'bg-[#334155] group-hover:bg-[#60a5fa]'
+                  }`}
+                />
+              </div>
+            )}
+
             {explorerMounted && (
               <FilesDiffsPanel
-                activeView={activeView === 'terminal' ? lastExplorerTab : activeView}
-                isVisible={activeView !== 'terminal'}
+                activeView={activeExplorerTab}
+                isVisible={showExplorer}
+                isSplitMode={explorerSplit}
                 activeSessionCwd={activeSessionCwd}
                 activeSessionName={activeSessionObj?.name}
                 onChangeView={handleChangeView}
+                onToggleSplitMode={handleToggleExplorerSplit}
+                onExpandExplorer={handleExpandExplorer}
+                onCloseExplorer={handleCloseExplorer}
               />
             )}
           </main>

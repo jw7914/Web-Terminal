@@ -15,6 +15,8 @@ import {
   WrapText,
   FolderOpen,
   AlertCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import type {
   DiffFileSummary,
@@ -31,6 +33,7 @@ import {
 } from './fileUiHelpers';
 
 interface FilesBrowserViewProps {
+  isSplitMode?: boolean;
   dirData: FileListResponse | null;
   dirLoading: boolean;
   dirError: string | null;
@@ -50,6 +53,7 @@ interface FilesBrowserViewProps {
 }
 
 export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
+  isSplitMode = false,
   dirData,
   dirLoading,
   dirError,
@@ -71,6 +75,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedContent, setCopiedContent] = useState(false);
   const [wrapLines, setWrapLines] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const filteredEntries = useMemo(() => {
     const list = dirData?.entries ?? [];
@@ -125,59 +130,78 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
       className="flex-1 flex flex-col md:flex-row min-h-0 min-w-0 bg-[#0b1017]"
       data-testid="files-browser-view"
     >
-      {/* Left: Directory Browser */}
-      <aside className="w-full md:w-72 lg:w-80 h-60 md:h-auto shrink-0 bg-[#121720] border-b md:border-b-0 md:border-r border-[#262e3a] flex flex-col min-h-0">
-        {/* Browser Controls */}
-        <div className="p-2 border-b border-[#222a36] flex items-center gap-1.5 shrink-0">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-[#64748b] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={filterQuery}
-              onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder="Filter files..."
-              data-testid="files-filter-input"
-              aria-label="Filter files in directory"
-              className="w-full pl-8 pr-6 py-1.5 rounded-md bg-[#0b1017] border border-[#262e3a] focus:border-[#0080ff] focus:outline-none text-[12px] text-[#e2e8f0] placeholder:text-[#64748b] transition-colors"
-            />
-            {filterQuery && (
-              <button
-                type="button"
-                onClick={() => setFilterQuery('')}
-                aria-label="Clear filter"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[#64748b] hover:text-[#e2e8f0]"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
+      {/* Left: Directory Browser (collapsible for compact split-pane reading) */}
+      {!sidebarCollapsed && (
+        <aside
+          data-testid="files-directory-sidebar"
+          className={`w-full h-56 md:h-auto shrink-0 bg-[#121720] border-b md:border-b-0 md:border-r border-[#262e3a] flex flex-col min-h-0 ${
+            isSplitMode ? 'md:w-52 xl:w-64' : 'md:w-72 lg:w-80'
+          }`}
+        >
+          {/* Browser Controls */}
+          <div className="p-2 border-b border-[#222a36] flex items-center gap-1.5 shrink-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-[#64748b] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Filter files..."
+                data-testid="files-filter-input"
+                aria-label="Filter files in directory"
+                className="w-full pl-8 pr-6 py-1.5 rounded-md bg-[#0b1017] border border-[#262e3a] focus:border-[#0080ff] focus:outline-none text-[12px] text-[#e2e8f0] placeholder:text-[#64748b] transition-colors"
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  onClick={() => setFilterQuery('')}
+                  aria-label="Clear filter"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[#64748b] hover:text-[#e2e8f0]"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleShowHidden}
+              data-testid="files-toggle-hidden-btn"
+              title={showHidden ? 'Hide hidden dotfiles' : 'Show hidden dotfiles'}
+              aria-label={showHidden ? 'Hide hidden files' : 'Show hidden files'}
+              className={`p-1.5 rounded-md border transition-colors shrink-0 ${
+                showHidden
+                  ? 'bg-[#0069ff]/20 border-[#0080ff]/45 text-[#60a5fa]'
+                  : 'bg-[#0b1017] border-[#262e3a] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b222e]'
+              }`}
+            >
+              {showHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefreshDir}
+              data-testid="files-refresh-btn"
+              title="Refresh directory"
+              aria-label="Refresh directory"
+              className="p-1.5 rounded-md bg-[#0b1017] border border-[#262e3a] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b222e] transition-colors shrink-0"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${dirLoading ? 'animate-spin text-[#3b9eff]' : ''}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              data-testid="files-sidebar-collapse-btn"
+              title="Collapse file tree"
+              aria-label="Collapse file tree"
+              className="p-1.5 rounded-md bg-[#0b1017] border border-[#262e3a] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b222e] transition-colors shrink-0"
+            >
+              <PanelLeftClose className="w-3.5 h-3.5" />
+            </button>
           </div>
-
-          <button
-            type="button"
-            onClick={onToggleShowHidden}
-            data-testid="files-toggle-hidden-btn"
-            title={showHidden ? 'Hide hidden dotfiles' : 'Show hidden dotfiles'}
-            aria-label={showHidden ? 'Hide hidden files' : 'Show hidden files'}
-            className={`p-1.5 rounded-md border transition-colors shrink-0 ${
-              showHidden
-                ? 'bg-[#0069ff]/20 border-[#0080ff]/45 text-[#60a5fa]'
-                : 'bg-[#0b1017] border-[#262e3a] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b222e]'
-            }`}
-          >
-            {showHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={onRefreshDir}
-            data-testid="files-refresh-btn"
-            title="Refresh directory"
-            aria-label="Refresh directory"
-            className="p-1.5 rounded-md bg-[#0b1017] border border-[#262e3a] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b222e] transition-colors shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${dirLoading ? 'animate-spin text-[#3b9eff]' : ''}`} />
-          </button>
-        </div>
 
         {/* Quick Repo Diffs Strip */}
         {dirData?.isRepo && (
@@ -315,7 +339,8 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
             {showHidden && <span className="text-[#60a5fa]">Hidden shown</span>}
           </div>
         )}
-      </aside>
+        </aside>
+      )}
 
       {/* Right: Code / File Viewer */}
       <section
@@ -323,7 +348,19 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
         data-testid="file-viewer-pane"
       >
         {!selectedFilePath && !fileData ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-[#94a3b8] gap-3">
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-[#94a3b8] gap-3 relative">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                data-testid="files-sidebar-expand-btn"
+                title="Show file tree"
+                className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161c26] hover:bg-[#1f2836] border border-[#2d3540] text-[11.5px] font-medium text-[#60a5fa] transition-colors"
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+                <span>Files</span>
+              </button>
+            )}
             <div className="w-12 h-12 rounded-xl bg-[#161c26] border border-[#262e3a] flex items-center justify-center text-[#3b9eff]">
               <FolderOpen className="w-6 h-6" />
             </div>
@@ -336,12 +373,38 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
             </div>
           </div>
         ) : fileLoading ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-2.5 text-[12.5px] text-[#94a3b8]">
+          <div className="flex-1 flex flex-col items-center justify-center gap-2.5 text-[12.5px] text-[#94a3b8] relative">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                data-testid="files-sidebar-expand-btn"
+                title="Show file tree"
+                aria-label="Show file tree"
+                className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161c26] hover:bg-[#1f2836] border border-[#2d3540] text-[11.5px] font-medium text-[#60a5fa] transition-colors"
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+                <span>Files</span>
+              </button>
+            )}
             <span className="w-5 h-5 rounded-full border-2 border-[#0080ff] border-t-transparent animate-spin" />
             <span>Loading file...</span>
           </div>
         ) : fileError ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3 relative">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed(false)}
+                data-testid="files-sidebar-expand-btn"
+                title="Show file tree"
+                aria-label="Show file tree"
+                className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161c26] hover:bg-[#1f2836] border border-[#2d3540] text-[11.5px] font-medium text-[#60a5fa] transition-colors"
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+                <span>Files</span>
+              </button>
+            )}
             <div className="w-11 h-11 rounded-xl bg-red-500/15 border border-red-500/35 flex items-center justify-center text-red-400">
               <AlertCircle className="w-5 h-5" />
             </div>
@@ -360,8 +423,20 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
         ) : fileData ? (
           <>
             {/* File Header */}
-            <div className="px-3.5 py-2 bg-[#161c26] border-b border-[#262e3a] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="px-3 py-2 bg-[#161c26] border-b border-[#262e3a] flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
+                {sidebarCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed(false)}
+                    data-testid="files-sidebar-expand-btn"
+                    title="Show file tree"
+                    aria-label="Show file tree"
+                    className="p-1.5 rounded-md bg-[#0b1017] hover:bg-[#1f2836] border border-[#2d3540] text-[#60a5fa] transition-colors shrink-0"
+                  >
+                    <PanelLeftOpen className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <FileCode2 className="w-4 h-4 text-[#3b9eff] shrink-0" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -433,7 +508,9 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                   ) : (
                     <Copy className="w-3.5 h-3.5 text-[#94a3b8]" />
                   )}
-                  <span>{copiedPath ? 'Copied' : 'Copy Path'}</span>
+                  <span className={isSplitMode ? 'hidden 2xl:inline' : ''}>
+                    {copiedPath ? 'Copied' : 'Copy Path'}
+                  </span>
                 </button>
 
                 {!fileData.isBinary && (
@@ -449,7 +526,9 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                     ) : (
                       <Copy className="w-3.5 h-3.5 text-[#94a3b8]" />
                     )}
-                    <span>{copiedContent ? 'Copied' : 'Copy Content'}</span>
+                    <span className={isSplitMode ? 'hidden xl:inline' : ''}>
+                      {copiedContent ? 'Copied' : 'Copy Content'}
+                    </span>
                   </button>
                 )}
               </div>
