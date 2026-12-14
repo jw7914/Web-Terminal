@@ -9,7 +9,7 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 - **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, optional Flame UI Quick Service Switcher, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
 - **Quick Service Switcher (Flame UI)** — Optional 9-dot app launcher in the top bar wired to a Flame UI instance (`FLAME_API_URL`), showing pinned homelab services with live online/degraded/offline health dots, latency tooltips, instant search, keyboard navigation, and a direct link to the Flame dashboard.
 - **Drag-and-Drop Terminal Split Views** — Drag any session tab, sidebar item, or split pane header over the terminal workspace to split **Left**, **Right**, **Top**, or **Bottom**, **Swap Panes**, toggle horizontal/vertical orientation, and resize panes (`20%–80%`, double-click divider to reset `50/50`).
-- **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, global workspace search (`rg` with Node fallback), inline code editing with pre-save diff preview and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
+- **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, syntax-highlighted inline code editing with pre-save format verification, syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS), pre-save diff preview, and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
 - **Resizable Terminal + Files/Diffs Split Pane** — Keep a live interactive shell on the left and the Files or Diffs explorer on the right with a draggable divider (`25%–75%`) and instant one-click expand/close.
 - **MongoDB Session Persistence** — Persists terminal sessions (names, working directories, scrollback history, tab order, and exited status) to MongoDB so sessions automatically restore across server restarts, with graceful in-memory fallback when MongoDB is unavailable.
 - **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads, reconnects, and server restarts.
@@ -51,31 +51,25 @@ Click **Files** in the top-right workspace switcher to inspect directories and s
 
 ![Files Explorer browsing repository directories and syntax-highlighted code](./docs/screenshots/files-explorer.png)
 
-### 5. Global Workspace Search
+### 5. Inline Code Editor, Pre-Save Linting & Diff Preview
 
-Click **Search** in the explorer bar (or press `Ctrl+Shift+F` / `Cmd+Shift+F` while focused outside the terminal) to open the workspace search drawer powered by `ripgrep` (`rg`) with an automatic async Node fallback. Toggle **Regex** (`.*`), **Match Case** (`Aa`), or file **Glob** filters, then click any grouped `file:line` match to jump straight to and highlight that exact line in the code viewer.
+Click **Edit** on any text file to make quick fixes directly in the browser with live syntax highlighting, a synchronized line-number gutter, `Tab` indentation, and `Ctrl+S` / `Cmd+S` atomic saving protected by optimistic-concurrency (`409`) conflict detection. Every save automatically verifies the text format allowlist and runs syntax linting for **JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, and CSS** before writing to disk—you can also click **Lint** on demand, click any reported error (`Line X:Y`) to jump straight to that line, click **Preview Diff** to inspect `+`/`-` hunks before saving, or **Revert** to discard unsaved edits.
 
-![Global Workspace Search drawer jumping to a highlighted source line](./docs/screenshots/repo-search.png)
+![Inline Code Editor with live syntax highlighting and save controls](./docs/screenshots/inline-code-editor.png)
 
-### 6. Inline Code Editor & Pre-Save Diff Preview
-
-Click **Edit** on any text file to make quick fixes directly in the browser with a line-numbered editor, `Tab` indentation, and `Ctrl+S` / `Cmd+S` atomic saving protected by optimistic-concurrency (`409`) conflict detection. Click **Preview Diff** at any time to review `+`/`-` hunks against the file on disk before saving, or **Revert** to discard unsaved edits.
-
-![Inline Code Editor showing pre-save unified diff preview](./docs/screenshots/inline-code-editor.png)
-
-### 7. Markdown Preview
+### 6. Markdown Preview
 
 Opening any `.md`, `.mdx`, or `.markdown` file renders a clean dark-mode **Preview** by default — complete with formatted headings, tables, blockquotes, task lists, and syntax-highlighted fenced code blocks with one-click copy. Switch seamlessly between **Preview**, **Source**, and **Edit** from the file viewer header.
 
 ![Formatted Markdown Preview inside the Files Explorer](./docs/screenshots/markdown-preview.png)
 
-### 8. Live Log Tail (`tail -f`) Viewer
+### 7. Live Log Tail (`tail -f`) Viewer
 
 Opening `.log` files (or clicking **Tail** on any text file) activates incremental live streaming with automatic file-rotation detection. Severity levels (`ERROR`, `WARN`, `INFO`, `DEBUG`) are color-highlighted automatically, alongside live regex/text line filtering, **Pause / Resume**, **Auto-scroll**, line wrap, clear, and copy controls.
 
 ![Live Log Tail viewer with severity highlighting and filter bar](./docs/screenshots/log-tail-viewer.png)
 
-### 9. Diffs Traversal (`git` & `jj`)
+### 8. Diffs Traversal (`git` & `jj`)
 
 Switch to **Diffs** to review uncommitted working-tree edits or browse recent commits from the revision dropdown (`git` and Jujutsu `jj` repositories are auto-detected). Toggle between **Unified** and **Split** diff layouts, filter changed files, copy raw patches, or jump straight to **View Full File**. Navigate diffs quickly from the keyboard:
 
@@ -85,13 +79,13 @@ Switch to **Diffs** to review uncommitted working-tree edits or browse recent co
 
 ![Diffs Explorer traversing commit hunks with unified diff view](./docs/screenshots/diffs-traversal.png)
 
-### 10. Interactive Git / `jj` Staging, Hunks & Commits
+### 9. Interactive Git / `jj` Staging, Hunks & Commits
 
 In **Working Tree** mode, manage your repository without leaving the Diffs view: switch or create branches/bookmarks from the top bar, run **Pull** or **Push**, filter diffs by `All | Staged | Unstaged`, **Stage / Unstage / Discard** individual files or individual diff hunks (`Stage Hunk` / `Discard`), and write commit messages directly in the collapsible **Commit Changes** composer (`Ctrl+Enter` / `Cmd+Enter`).
 
 ![Interactive Git actions with branch switcher, commit composer, and hunk staging](./docs/screenshots/interactive-git-actions.png)
 
-### 11. Terminal + Files/Diffs Split Pane
+### 10. Terminal + Files/Diffs Split Pane
 
 Click **Split** in the top-right workspace switcher (or inside the explorer header) to keep a live terminal on the left while browsing files or inspecting diffs on the right. Drag the center divider to resize the split (`25%–75%`, persisted across reloads), double-click the divider to reset to `50/50`, or use the expand/close controls to return to a full-width view.
 
@@ -323,11 +317,11 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 - `GET /api/tmux` — Discover existing `tmux` sessions (protected)
 - `GET /api/files/list` — List directory contents, parent path, and VCS repo metadata (`?path=...&showHidden=true`) (protected)
 - `GET /api/files/read` — Read text file contents with language hint, `mtimeMs`, binary detection, and size limit (`?path=...&maxBytes=...`) (protected)
-- `PUT /api/files/write` — Atomically save text file contents with optional `expectedMtimeMs` optimistic-concurrency (`409`) check (protected)
+- `POST /api/files/lint` — Verify file format allowlist and run syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS) on candidate content (protected)
+- `PUT /api/files/write` — Validate format & syntax (returns `400` on disallowed format, `422` on lint failure unless `skipLint: true`), then atomically save with optional `expectedMtimeMs` optimistic-concurrency (`409`) check (protected)
 - `POST /api/files/preview-diff` — Compute structured unified diff preview for unsaved edits before saving (protected)
 - `GET /api/files/raw` — Stream image/SVG previews with `nosniff` and strict SVG `Content-Security-Policy` sandboxing (`?path=...`) (protected)
 - `GET /api/files/tail` — Incremental `tail -f` log reader with byte offset tracking and rotation/truncation reset (`?path=...&offset=...&lines=...`) (protected)
-- `GET /api/search` — Fast workspace text/regex/glob search via `rg` with async Node fallback (`?path=...&q=...&regex=...&caseSensitive=...&glob=...`) (protected)
 - `GET /api/diffs/summary` — Detect `git`/`jj` repository, list recent commits, and summarize changed files for working tree or a revision (`?path=...&ref=...&limit=...`) (protected)
 - `GET /api/diffs/file` — Fetch parsed diff hunks and raw unified diff for a repo-relative file (`?path=...&file=...&ref=...&context=3&scope=all|staged|unstaged`) (protected)
 - `GET /api/vcs/branches` & `POST /api/vcs/{stage,unstage,hunk,discard,branch,commit,pull,push}` — Interactive `git` / `jj` repository actions (protected)
