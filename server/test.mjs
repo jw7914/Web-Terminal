@@ -63,13 +63,11 @@ function connectWs(url, headers = {}) {
 
 async function runTests() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-test-'));
-  const snippetsPath = path.join(tmpDir, 'snippets.json');
   const testTmuxName = `termocean_test_${process.pid}`;
 
   const instance = createTerminalServer({
     dataDir: tmpDir,
     authRequired: false,
-    snippetsPath,
     autoCreateDefault: true,
     token: '',
     mongoUri: '',
@@ -317,42 +315,6 @@ async function runTests() {
       }
     });
 
-    await test('Snippets CRUD persists to disk and pre-seeds defaults', async () => {
-      const listRes = await fetch(`${baseUrl}/api/snippets`);
-      assert.equal(listRes.status, 200);
-      const { snippets } = await listRes.json();
-      assert.ok(snippets.length >= 6, `Expected >= 6 seeded snippets, got ${snippets.length}`);
-
-      const createRes = await fetch(`${baseUrl}/api/snippets`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: 'Custom Ping',
-          command: 'echo "SNIPPET_PING"',
-          category: 'Custom',
-          description: 'Test snippet',
-          autoRun: true,
-        }),
-      });
-      assert.equal(createRes.status, 201);
-      const { snippet } = await createRes.json();
-      assert.equal(snippet.name, 'Custom Ping');
-      assert.equal(snippet.autoRun, true);
-
-      // Verify persisted JSON file contains the new snippet
-      const diskData = JSON.parse(fs.readFileSync(snippetsPath, 'utf8'));
-      assert.ok(diskData.some((s) => s.id === snippet.id));
-
-      const delRes = await fetch(`${baseUrl}/api/snippets/${snippet.id}`, { method: 'DELETE' });
-      assert.equal(delRes.status, 200);
-      const delBody = await delRes.json();
-      assert.equal(delBody.ok, true);
-
-      const afterRes = await fetch(`${baseUrl}/api/snippets`);
-      const afterBody = await afterRes.json();
-      assert.ok(!afterBody.snippets.some((s) => s.id === snippet.id));
-    });
-
     await test('DELETE /api/sessions/:id removes session and returns 404 thereafter', async () => {
       const delRes = await fetch(`${baseUrl}/api/sessions/${sessionId}`, { method: 'DELETE' });
       assert.equal(delRes.status, 200);
@@ -547,7 +509,6 @@ async function runTests() {
           '/api/system',
           '/api/sessions',
           '/api/tmux',
-          '/api/snippets',
           '/api/auth/passkeys',
           '/api/files/list',
           '/api/files/read?path=/etc/hostname',

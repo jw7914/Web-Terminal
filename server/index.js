@@ -20,7 +20,6 @@ import {
   MongoSessionStore,
   isMongoDisabled,
 } from './sessionStore.js';
-import { SnippetsStore } from './snippetsStore.js';
 import { getSystemInfo, getTmuxInfo } from './systemInfo.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -42,7 +41,6 @@ export function createTerminalServer(options = {}) {
   const dataDir = resolveDataDir(options.dataDir);
   const authRequired = options.authRequired ?? process.env.AUTH_REQUIRED !== 'false';
   const authToken = options.token ?? process.env.TERMINAL_GUI_TOKEN ?? '';
-  const snippetsPath = options.snippetsPath ?? path.join(dataDir, 'snippets.json');
   const clientDistDir = options.clientDistDir ?? DEFAULT_CLIENT_DIST;
   // Do not auto-spawn an idle shell at boot when auth is required; authenticated client creates one on login
   const autoCreateDefault = options.autoCreateDefault ?? !authRequired;
@@ -79,7 +77,6 @@ export function createTerminalServer(options = {}) {
       ? { persistMaxWaitMs: options.persistMaxWaitMs }
       : {}),
   });
-  const snippetsStore = new SnippetsStore(snippetsPath);
 
   function ensureDefaultSession() {
     if (autoCreateDefault && ptyManager.listSessions().length === 0) {
@@ -287,28 +284,6 @@ export function createTerminalServer(options = {}) {
     } catch (err) {
       next(err);
     }
-  });
-
-  // Quick snippets CRUD
-  app.get('/api/snippets', (_req, res) => {
-    res.json({ snippets: snippetsStore.list() });
-  });
-
-  app.post('/api/snippets', (req, res, next) => {
-    try {
-      const snippet = snippetsStore.create(req.body || {});
-      res.status(201).json({ snippet });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.delete('/api/snippets/:id', (req, res) => {
-    const removed = snippetsStore.remove(req.params.id);
-    if (!removed) {
-      return res.status(404).json({ error: 'Snippet not found' });
-    }
-    res.json({ ok: true });
   });
 
   // Files & Diffs Explorer endpoints
@@ -541,7 +516,6 @@ export function createTerminalServer(options = {}) {
     wss,
     ptyManager,
     sessionStore,
-    snippetsStore,
     authManager,
     init,
     close,

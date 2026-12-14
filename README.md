@@ -244,7 +244,7 @@ To keep a host-level installation running automatically in the background across
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | Network interface to bind the HTTP/WebSocket server (`127.0.0.1` to restrict to localhost only) |
 | `PORT` | `3080` | Listening port for the HTTP/WebSocket server |
-| `DATA_DIR` | `./data` | Directory where `auth.json`, `.setup-code`, and `snippets.json` are stored |
+| `DATA_DIR` | `./data` | Directory where `auth.json` and `.setup-code` are stored |
 | `AUTH_REQUIRED` | `true` | Require Passkey (WebAuthn) authentication for `/api/*` and `/ws/*` (set to `false` to disable) |
 | `AUTH_RP_ID` | *(derived from request host)* | Override WebAuthn Relying Party ID (domain name, e.g. `terminal.example.com`) |
 | `AUTH_ORIGIN` | *(derived from `X-Forwarded-Proto` + host)* | Override expected WebAuthn origin URL (e.g. `https://terminal.example.com`) |

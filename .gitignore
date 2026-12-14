@@ -17,6 +17,7 @@ npm-debug.log*
 .env.*.local
 data/auth.json
 data/.setup-code
+data/snippets.json
 
 # Temporary data & Python cache
 data/*.tmp
