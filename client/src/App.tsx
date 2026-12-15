@@ -798,9 +798,9 @@ export const App: React.FC = () => {
     explorerUrlState,
   ]);
 
-  const fitTerminalsNow = useCallback(() => {
+  const fitTerminalsNow = useCallback((forceSend = false) => {
     for (const handle of paneHandlesRef.current.values()) {
-      handle.fit();
+      handle.fit(forceSend);
     }
   }, []);
 
@@ -845,9 +845,9 @@ export const App: React.FC = () => {
   // Re-fit terminals smoothly immediately & after sidebar transition or layout switch completes
   useEffect(() => {
     if (!showTerminal) return;
-    const raf = window.requestAnimationFrame(fitTerminalsNow);
-    const t1 = window.setTimeout(fitTerminalsNow, 120);
-    const t2 = window.setTimeout(fitTerminalsNow, 240);
+    const raf = window.requestAnimationFrame(() => fitTerminalsNow(false));
+    const t1 = window.setTimeout(() => fitTerminalsNow(false), 120);
+    const t2 = window.setTimeout(() => fitTerminalsNow(true), 240);
     return () => {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(t1);
@@ -913,8 +913,8 @@ export const App: React.FC = () => {
 
   const handleEqualizePanes = useCallback(() => {
     setPaneTree((prev) => (prev ? equalizeSplits(prev) : prev));
-    window.requestAnimationFrame(fitTerminalsNow);
-    window.setTimeout(fitTerminalsNow, 80);
+    window.requestAnimationFrame(() => fitTerminalsNow(false));
+    window.setTimeout(() => fitTerminalsNow(true), 80);
   }, [fitTerminalsNow]);
 
   const handleToggleZoomPane = useCallback(
@@ -1015,8 +1015,8 @@ export const App: React.FC = () => {
   const handleResetSplitRatio = useCallback(() => {
     setExplorerSplitRatio(50);
     saveExplorerSplitRatio(50);
-    window.requestAnimationFrame(fitTerminalsNow);
-    window.setTimeout(fitTerminalsNow, 60);
+    window.requestAnimationFrame(() => fitTerminalsNow(false));
+    window.setTimeout(() => fitTerminalsNow(true), 60);
   }, [fitTerminalsNow]);
 
   const handleSplitPointerDown = useCallback(
@@ -1065,8 +1065,8 @@ export const App: React.FC = () => {
         }
         setIsDraggingSplit(false);
         saveExplorerSplitRatio(explorerSplitRatioRef.current);
-        window.requestAnimationFrame(fitTerminalsNow);
-        window.setTimeout(fitTerminalsNow, 80);
+        window.requestAnimationFrame(() => fitTerminalsNow(false));
+        window.setTimeout(() => fitTerminalsNow(true), 80);
       };
 
       dragCleanupRef.current = cleanup;
@@ -1088,7 +1088,7 @@ export const App: React.FC = () => {
         explorerSplitRatioRef.current = next;
         setExplorerSplitRatio(next);
         saveExplorerSplitRatio(next);
-        window.requestAnimationFrame(fitTerminalsNow);
+        window.requestAnimationFrame(() => fitTerminalsNow(true));
       } else if (e.key === 'Home' || e.key === '0') {
         e.preventDefault();
         handleResetSplitRatio();
@@ -1677,7 +1677,7 @@ export const App: React.FC = () => {
     return (
       <div
         data-testid="auth-loading"
-        className="h-dvh w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] gap-3.5"
+        className="h-dvh w-full flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] gap-3.5"
       >
         <div className="w-10 h-10 rounded-xl bg-[#0069ff] flex items-center justify-center shadow-lg shadow-[#0069ff]/35">
           <Terminal className="w-5 h-5 text-white" strokeWidth={2.4} />
@@ -1693,7 +1693,7 @@ export const App: React.FC = () => {
   // Network/server error while fetching initial auth status
   if (!authStatus) {
     return (
-      <div className="h-dvh w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] p-6">
+      <div className="h-dvh w-full flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] p-6">
         <div className="w-full max-w-sm rounded-2xl bg-[#1b2028] border border-[#2d3540] p-6 text-center space-y-4 shadow-2xl">
           <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center mx-auto">
             <AlertCircle className="w-5 h-5" />
@@ -1725,7 +1725,7 @@ export const App: React.FC = () => {
   return (
     <div
       style={mobileViewportHeight !== null ? { height: `${mobileViewportHeight}px` } : undefined}
-      className="h-dvh w-screen flex overflow-hidden bg-[#0b1220] text-[#031b4e]"
+      className="h-dvh w-full flex overflow-hidden bg-[#0b1220] text-[#031b4e]"
     >
       {/* Left Collapsible DigitalOcean Navy Sidebar */}
       <Sidebar
@@ -1761,7 +1761,7 @@ export const App: React.FC = () => {
       />
 
       {/* Right Main Workspace: Single 40px Top Bar + Edge-to-Edge Terminal */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full">
         <div
           ref={consoleCardRef}
           style={
@@ -1769,7 +1769,7 @@ export const App: React.FC = () => {
               ? { height: `${mobileViewportHeight}px` }
               : undefined
           }
-          className={`flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden ${
+          className={`flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-hidden ${
             isFullscreen ? 'fixed inset-0 h-dvh z-50 bg-[#0b1220]' : ''
           }`}
         >
@@ -1836,7 +1836,7 @@ export const App: React.FC = () => {
           <main
             ref={mainViewportRef}
             data-split-mode={explorerSplit ? 'true' : 'false'}
-            className={`flex-1 flex min-h-0 min-w-0 relative p-0 overflow-hidden ${
+            className={`flex-1 flex min-h-0 min-w-0 w-full relative p-0 overflow-hidden ${
               explorerSplit ? (isWideViewport ? 'flex-row' : 'flex-col') : ''
             }`}
           >
@@ -1854,7 +1854,7 @@ export const App: React.FC = () => {
                   ? 'hidden'
                   : explorerSplit
                     ? 'relative shrink-0 flex min-h-0 min-w-0 overflow-hidden'
-                    : 'relative flex-1 flex min-h-0 min-w-0 overflow-hidden'
+                    : 'relative flex-1 flex min-h-0 min-w-0 w-full overflow-hidden'
               }
             >
               {initialLoading ? (

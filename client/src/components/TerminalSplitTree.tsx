@@ -416,7 +416,7 @@ const SplitBranch: React.FC<SplitBranchProps> = ({
       className={
         isSelfHidden
           ? 'hidden'
-          : `flex flex-1 min-w-0 min-h-0 bg-[#0b1220] ${isHorizontal ? 'flex-row' : 'flex-col'}`
+          : `flex flex-1 min-w-0 min-h-0 w-full bg-[#0b1220] ${isHorizontal ? 'flex-row' : 'flex-col'}`
       }
     >
       {/* First Child */}
@@ -569,7 +569,7 @@ const SplitTreeNode: React.FC<SplitTreeNodeProps> = ({
       className={
         isHidden
           ? 'hidden'
-          : 'relative flex flex-1 min-w-0 min-h-0 overflow-hidden bg-[#0b1220]'
+          : 'relative flex flex-1 min-w-0 min-h-0 w-full overflow-hidden bg-[#0b1220]'
       }
     >
       {renderLeaf({

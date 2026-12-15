@@ -6,6 +6,10 @@ import pty from 'node-pty';
 
 const MAX_SCROLLBACK_BYTES = 128 * 1024;
 const TMUX_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+const MIN_COLS = 20;
+const MAX_COLS = 1000;
+const MIN_ROWS = 5;
+const MAX_ROWS = 300;
 
 /**
  * Strip ANSI escape sequences and normalize carriage returns for plain-text transcript downloads.
@@ -412,8 +416,8 @@ export class PtyManager {
       const ownerId = typeof doc.ownerId === 'string' && doc.ownerId ? doc.ownerId : 'admin';
       const sandboxUser =
         typeof doc.sandboxUser === 'string' && doc.sandboxUser ? doc.sandboxUser : null;
-      const cols = clamp(doc.cols, 20, 500, 100);
-      const rows = clamp(doc.rows, 5, 200, 30);
+      const cols = clamp(doc.cols, MIN_COLS, MAX_COLS, 100);
+      const rows = clamp(doc.rows, MIN_ROWS, MAX_ROWS, 30);
       const cwd = sandboxUser && this.sandboxManager
         ? this.sandboxManager.ensureUserWorkspaceDir(sandboxUser)
         : resolveCwd(doc.cwd);
@@ -577,8 +581,8 @@ export class PtyManager {
       typeof options.ownerId === 'string' && options.ownerId ? options.ownerId : 'admin';
     const sandboxUser =
       typeof options.sandboxUser === 'string' && options.sandboxUser ? options.sandboxUser : null;
-    const cols = clamp(options.cols, 20, 500, 100);
-    const rows = clamp(options.rows, 5, 200, 30);
+    const cols = clamp(options.cols, MIN_COLS, MAX_COLS, 100);
+    const rows = clamp(options.rows, MIN_ROWS, MAX_ROWS, 30);
     const cwd = resolveCwd(options.cwd);
 
     const { ptyProcess, shellLabel, tmuxSession } = this._spawnPtyProcess({
@@ -778,8 +782,8 @@ export class PtyManager {
   resize(id, cols, rows, ownerId = null) {
     const record = this._getOwnedRecord(id, ownerId);
     if (!record || record.status !== 'running' || !record.pty) return false;
-    const nextCols = clamp(cols, 20, 500, record.cols);
-    const nextRows = clamp(rows, 5, 200, record.rows);
+    const nextCols = clamp(cols, MIN_COLS, MAX_COLS, record.cols);
+    const nextRows = clamp(rows, MIN_ROWS, MAX_ROWS, record.rows);
     if (nextCols === record.cols && nextRows === record.rows) {
       return true;
     }
@@ -788,6 +792,7 @@ export class PtyManager {
       record.cols = nextCols;
       record.rows = nextRows;
       record.lastActivityAt = new Date().toISOString();
+      this._broadcast(record, { type: 'resized', cols: nextCols, rows: nextRows });
       this._schedulePersist(id);
       return true;
     } catch {

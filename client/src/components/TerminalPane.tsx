@@ -44,7 +44,7 @@ export interface TerminalPaneHandle {
   clearTerminal: () => void;
   scrollToBottom: (options?: { focus?: boolean }) => void;
   focus: () => void;
-  fit: () => void;
+  fit: (forceSend?: boolean) => void;
   openSearch: () => void;
   closeSearch: () => void;
   toggleSearch: () => void;
@@ -110,6 +110,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const pingTimerRef = useRef<number | null>(null);
     const reconnectAttemptRef = useRef(0);
     const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
+    const serverSizeRef = useRef<{ cols: number; rows: number } | null>(null);
     const unmountedRef = useRef(false);
     const exitedRef = useRef(false);
 
@@ -191,6 +192,24 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       }
     }, []);
 
+    const syncServerSizeIfNeeded = useCallback(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const term = termRef.current;
+      const el = containerRef.current;
+      if (!term || !el) return;
+      if (el.clientWidth < 20 || el.clientHeight < 20) return;
+      const { cols, rows } = term;
+      if (cols <= 0 || rows <= 0) return;
+
+      const serverSize = serverSizeRef.current;
+      if (!serverSize || serverSize.cols !== cols || serverSize.rows !== rows) {
+        lastSizeRef.current = { cols, rows };
+        serverSizeRef.current = { cols, rows };
+        emitStatus({ cols, rows });
+        sendWsJson({ type: 'resize', cols, rows });
+      }
+    }, [emitStatus, sendWsJson]);
+
     const doFitAndResize = useCallback(
       (forceSend = false) => {
         const fit = fitRef.current;
@@ -205,8 +224,14 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           if (cols > 0 && rows > 0) {
             const changed =
               cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows;
-            if (changed || forceSend) {
+            const serverDiverged =
+              serverSizeRef.current !== null &&
+              (serverSizeRef.current.cols !== cols || serverSizeRef.current.rows !== rows);
+            const isHidden =
+              typeof document !== 'undefined' && document.visibilityState === 'hidden';
+            if ((changed || serverDiverged || forceSend) && !isHidden) {
               lastSizeRef.current = { cols, rows };
+              serverSizeRef.current = { cols, rows };
               emitStatus({ cols, rows });
               sendWsJson({ type: 'resize', cols, rows });
             }
@@ -280,6 +305,12 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         switch (msg.type) {
           case 'ready': {
             if (msg.session) {
+              if (msg.session.cols > 0 && msg.session.rows > 0) {
+                serverSizeRef.current = {
+                  cols: msg.session.cols,
+                  rows: msg.session.rows,
+                };
+              }
               onSessionUpdateRef.current?.(msg.session);
               if (msg.session.status === 'exited') {
                 exitedRef.current = true;
@@ -290,8 +321,14 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                 });
               }
             }
-            // Fit once ready to make sure backend PTY matches exact cols/rows
+            // Fit once ready to make sure backend PTY matches exact cols/rows when visible
             window.requestAnimationFrame(() => doFitAndResize(true));
+            break;
+          }
+          case 'resized': {
+            if (msg.cols > 0 && msg.rows > 0) {
+              serverSizeRef.current = { cols: msg.cols, rows: msg.rows };
+            }
             break;
           }
           case 'history': {
@@ -376,6 +413,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       exitedRef.current = false;
       reconnectAttemptRef.current = 0;
       lastSizeRef.current = { cols: 0, rows: 0 };
+      serverSizeRef.current = null;
       setExitBanner(null);
       setErrorBanner(null);
       isScrolledUpRef.current = false;
@@ -463,10 +501,12 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       });
 
       const dataDisp = term.onData((data) => {
+        syncServerSizeIfNeeded();
         sendWsJson({ type: 'input', data });
       });
 
       const binaryDisp = term.onBinary((data) => {
+        syncServerSizeIfNeeded();
         sendWsJson({ type: 'input', data });
       });
 
@@ -549,7 +589,19 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           doFitAndResize(false);
         }, 50);
       };
+      const onWindowFocus = () => {
+        if (document.visibilityState !== 'hidden') {
+          doFitAndResize(true);
+        }
+      };
+      const onVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          doFitAndResize(true);
+        }
+      };
       window.addEventListener('resize', onWindowResize);
+      window.addEventListener('focus', onWindowFocus);
+      document.addEventListener('visibilitychange', onVisibilityChange);
 
       return () => {
         unmountedRef.current = true;
@@ -567,6 +619,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           pingTimerRef.current = null;
         }
         window.removeEventListener('resize', onWindowResize);
+        window.removeEventListener('focus', onWindowFocus);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
         observer.disconnect();
         viewportEl?.removeEventListener('scroll', onViewportScroll);
         scrollDisp.dispose();
@@ -652,6 +706,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       ref,
       () => ({
         sendInput: (data: string, options?: { focus?: boolean }) => {
+          syncServerSizeIfNeeded();
           sendWsJson({ type: 'input', data });
           if (options?.focus !== false) {
             termRef.current?.focus();
@@ -668,10 +723,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           handleScrollToBottom(Boolean(options?.focus));
         },
         focus: () => {
+          syncServerSizeIfNeeded();
           termRef.current?.focus();
         },
-        fit: () => {
-          doFitAndResize(false);
+        fit: (forceSend = false) => {
+          doFitAndResize(Boolean(forceSend));
         },
         openSearch: () => {
           setSearchOpen(true);
@@ -700,13 +756,16 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           connectWs();
         },
       }),
-      [sendWsJson, doFitAndResize, connectWs, handleScrollToBottom]
+      [sendWsJson, doFitAndResize, connectWs, handleScrollToBottom, syncServerSizeIfNeeded]
     );
 
     return (
       <div
-        onMouseDown={onFocusPane}
-        className={`relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden transition-shadow ${
+        onMouseDown={() => {
+          onFocusPane();
+          syncServerSizeIfNeeded();
+        }}
+        className={`relative flex flex-col flex-1 min-w-0 min-h-0 w-full overflow-hidden transition-shadow ${
           showPaneHeader && isFocused
             ? 'ring-2 ring-inset ring-[#0069ff]'
             : ''
@@ -967,7 +1026,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         )}
 
         {/* xterm.js Canvas Mount */}
-        <div className="flex-1 min-h-0 min-w-0 px-2 py-1.5 overflow-hidden">
+        <div className="flex-1 min-h-0 min-w-0 w-full px-1.5 py-1.5 overflow-hidden">
           <div
             ref={containerRef}
             data-testid={`xterm-container-${sessionId}`}

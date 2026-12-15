@@ -214,8 +214,31 @@ async function runTests() {
         'echo output'
       );
 
-      // Live resize check (TIOCSWINSZ)
+      // Live resize check (TIOCSWINSZ) + resized broadcast + ultrawide clamp (up to 1000x300)
+      ws.send(JSON.stringify({ type: 'resize', cols: 640, rows: 240 }));
+      const wideResized = await ws.waitFor(
+        (m) => m.type === 'resized' && m.cols === 640 && m.rows === 240,
+        3000,
+        'ultrawide resized broadcast'
+      );
+      assert.equal(wideResized.cols, 640);
+      assert.equal(wideResized.rows, 240);
+
+      ws.send(JSON.stringify({ type: 'resize', cols: 1500, rows: 400 }));
+      const clampedResized = await ws.waitFor(
+        (m) => m.type === 'resized' && m.cols === 1000 && m.rows === 300,
+        3000,
+        'clamped max resized broadcast'
+      );
+      assert.equal(clampedResized.cols, 1000);
+      assert.equal(clampedResized.rows, 300);
+
       ws.send(JSON.stringify({ type: 'resize', cols: 132, rows: 42 }));
+      await ws.waitFor(
+        (m) => m.type === 'resized' && m.cols === 132 && m.rows === 42,
+        3000,
+        'resized broadcast'
+      );
       await wait(150);
       ws.send(JSON.stringify({ type: 'input', data: 'echo "SZ=$(tput cols)x$(tput lines)"\r' }));
       await ws.waitFor(

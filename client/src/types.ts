@@ -132,6 +132,7 @@ export type WsServerMessage =
   | { type: 'ready'; session: SessionInfo }
   | { type: 'history'; data: string }
   | { type: 'output'; data: string }
+  | { type: 'resized'; cols: number; rows: number }
   | { type: 'exit'; exitCode: number | null; signal?: string | number | null }
   | { type: 'pong'; ts: number }
   | { type: 'error'; message: string };
