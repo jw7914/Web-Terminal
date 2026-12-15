@@ -812,7 +812,8 @@ async function runTests() {
         assert.ok(setCookie.includes('wt_session=;') && setCookie.includes('Max-Age=0'));
 
         // authCli.js status, invite, and reset work via DATA_DIR and sync immediately to running server
-        const cliEnv = { ...process.env, DATA_DIR: authDir };
+        // Isolate DOCKER_BIN so running unit tests never stops live host sandbox containers
+        const cliEnv = { ...process.env, DATA_DIR: authDir, DOCKER_BIN: '/nonexistent-docker' };
         const statusOut = execFileSync(process.execPath, [AUTH_CLI_PATH, 'status'], {
           env: cliEnv,
           encoding: 'utf8',
@@ -886,6 +887,10 @@ async function runTests() {
         let s3 = null;
         try {
           // --- Boot Server 1 ---
+          const noopSandbox = new SandboxManager({
+            workspacesDir: path.join(persistDir, 'workspaces'),
+            dockerBin: '/nonexistent-docker',
+          });
           s1 = createTerminalServer({
             dataDir: persistDir,
             authRequired: false,
@@ -893,6 +898,7 @@ async function runTests() {
             token: '',
             mongoUri,
             mongoDb: mongoTestDb,
+            sandboxManager: noopSandbox,
             persistDebounceMs: 100,
             persistMaxWaitMs: 300,
           });
@@ -979,6 +985,7 @@ async function runTests() {
             token: '',
             mongoUri,
             mongoDb: mongoTestDb,
+            sandboxManager: noopSandbox,
             persistDebounceMs: 100,
             persistMaxWaitMs: 300,
           });
@@ -1047,6 +1054,7 @@ async function runTests() {
             token: '',
             mongoUri,
             mongoDb: mongoTestDb,
+            sandboxManager: noopSandbox,
           });
           const init3 = await s3.init();
           assert.equal(init3.restored.restoredCount, 1);
@@ -3183,6 +3191,289 @@ async function runTests() {
         assert.equal(assigned.user.role, 'member');
         assert.equal(assigned.passkey.id, 'pk-admin-extra');
         assert.equal(fs.existsSync(path.join(workspacesDir, 'casey')), true);
+      } finally {
+        await srv.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await test('Revoking/reassigning a member last passkey shuts down their sandbox container, plus startup reconciliation and stopAllManagedContainers', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-revoke-stop-'));
+      const workspacesDir = path.join(dir, 'workspaces');
+      const fakeDockerScript = path.join(dir, 'fake-docker.sh');
+      fs.writeFileSync(fakeDockerScript, '#!/bin/sh\nexec /bin/sh\n', { mode: 0o755 });
+
+      const nowIso = new Date().toISOString();
+      const secret = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(
+        path.join(dir, 'auth.json'),
+        JSON.stringify(
+          {
+            version: 2,
+            sessionSecret: secret,
+            users: [
+              {
+                id: 'admin',
+                username: 'admin',
+                displayName: 'Admin',
+                role: 'admin',
+                disabled: false,
+                createdAt: nowIso,
+                lastLoginAt: nowIso,
+              },
+              {
+                id: 'usr_alice',
+                username: 'alice',
+                displayName: 'Alice',
+                role: 'member',
+                disabled: false,
+                createdAt: nowIso,
+                lastLoginAt: nowIso,
+              },
+              {
+                id: 'usr_bob',
+                username: 'bob',
+                displayName: 'Bob',
+                role: 'member',
+                disabled: false,
+                createdAt: nowIso,
+                lastLoginAt: nowIso,
+              },
+              {
+                id: 'usr_disabled',
+                username: 'disableduser',
+                displayName: 'Disabled',
+                role: 'member',
+                disabled: true,
+                createdAt: nowIso,
+                lastLoginAt: nowIso,
+              },
+            ],
+            passkeys: [
+              {
+                id: 'pk-admin-only',
+                userId: 'admin',
+                publicKey: Buffer.from('a').toString('base64url'),
+                counter: 1,
+                transports: ['internal'],
+                deviceType: 'multiDevice',
+                backedUp: true,
+                name: 'Admin Only',
+                createdAt: nowIso,
+                lastUsedAt: nowIso,
+              },
+              {
+                id: 'pk-alice-only',
+                userId: 'usr_alice',
+                publicKey: Buffer.from('al').toString('base64url'),
+                counter: 1,
+                transports: ['internal'],
+                deviceType: 'singleDevice',
+                backedUp: false,
+                name: 'Alice Key',
+                createdAt: nowIso,
+                lastUsedAt: nowIso,
+              },
+              {
+                id: 'pk-bob-only',
+                userId: 'usr_bob',
+                publicKey: Buffer.from('b').toString('base64url'),
+                counter: 1,
+                transports: ['internal'],
+                deviceType: 'singleDevice',
+                backedUp: false,
+                name: 'Bob Key',
+                createdAt: nowIso,
+                lastUsedAt: nowIso,
+              },
+              {
+                id: 'pk-disabled',
+                userId: 'usr_disabled',
+                publicKey: Buffer.from('d').toString('base64url'),
+                counter: 1,
+                transports: ['internal'],
+                deviceType: 'singleDevice',
+                backedUp: false,
+                name: 'Disabled Key',
+                createdAt: nowIso,
+                lastUsedAt: nowIso,
+              },
+            ],
+            invites: [],
+            setupCode: null,
+          },
+          null,
+          2
+        ),
+        { mode: 0o600 }
+      );
+
+      const runningContainers = new Map([
+        ['wt-sandbox-alice', 'alice'],
+        ['wt-sandbox-bob', 'bob'],
+        ['wt-sandbox-disableduser', 'disableduser'],
+        ['wt-sandbox-orphan', 'orphan'],
+      ]);
+      const stoppedContainers = [];
+
+      const mockSandbox = new SandboxManager({
+        workspacesDir,
+        dockerBin: fakeDockerScript,
+        agyBin: 'false',
+        caCertFile: 'false',
+        runner: async (_bin, args) => {
+          if (args[0] === 'info') return { stdout: '29.1.0\n', stderr: '' };
+          if (args[0] === 'ps') {
+            const lines = Array.from(runningContainers.entries()).map(
+              ([cname, uname]) => `${cname}\t${uname}`
+            );
+            return { stdout: lines.length ? `${lines.join('\n')}\n` : '', stderr: '' };
+          }
+          if (args[0] === 'inspect') {
+            const cname = args[args.length - 1];
+            return { stdout: runningContainers.has(cname) ? 'running\n' : 'exited\n', stderr: '' };
+          }
+          if (args[0] === 'stop') {
+            const cname = args[args.length - 1];
+            stoppedContainers.push(cname);
+            runningContainers.delete(cname);
+            return { stdout: `${cname}\n`, stderr: '' };
+          }
+          if (args[0] === 'run') {
+            const nameIdx = args.indexOf('--name');
+            const cname = args[nameIdx + 1];
+            const uname = cname.replace(/^wt-sandbox-/, '');
+            runningContainers.set(cname, uname);
+            return { stdout: 'cid\n', stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        },
+      });
+
+      const srv = createTerminalServer({
+        dataDir: dir,
+        authRequired: true,
+        autoCreateDefault: false,
+        token: '',
+        mongoUri: '',
+        sandboxManager: mockSandbox,
+      });
+
+      // 1. Startup init() reconciles running containers -> stops disableduser & orphan, keeps alice & bob running!
+      await srv.init();
+      assert.equal(runningContainers.has('wt-sandbox-alice'), true);
+      assert.equal(runningContainers.has('wt-sandbox-bob'), true);
+      assert.equal(runningContainers.has('wt-sandbox-disableduser'), false);
+      assert.equal(runningContainers.has('wt-sandbox-orphan'), false);
+      assert.ok(stoppedContainers.includes('wt-sandbox-disableduser'));
+      assert.ok(stoppedContainers.includes('wt-sandbox-orphan'));
+
+      await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+      const port = srv.server.address().port;
+      const base = `http://127.0.0.1:${port}`;
+
+      const adminCookie = `wt_session=${encodeURIComponent(
+        srv.authManager.createSessionToken({
+          passkeyId: 'pk-admin-only',
+          passkeyName: 'Admin Only',
+          userId: 'admin',
+        })
+      )}`;
+      const aliceCookie = `wt_session=${encodeURIComponent(
+        srv.authManager.createSessionToken({
+          passkeyId: 'pk-alice-only',
+          passkeyName: 'Alice Key',
+          userId: 'usr_alice',
+        })
+      )}`;
+      const bobCookie = `wt_session=${encodeURIComponent(
+        srv.authManager.createSessionToken({
+          passkeyId: 'pk-bob-only',
+          passkeyName: 'Bob Key',
+          userId: 'usr_bob',
+        })
+      )}`;
+
+      try {
+        // Spawn active sandbox sessions for alice and bob
+        assert.equal(
+          (
+            await fetch(`${base}/api/sessions`, {
+              method: 'POST',
+              headers: { Cookie: aliceCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: 'Alice Term' }),
+            })
+          ).status,
+          201
+        );
+        assert.equal(
+          (
+            await fetch(`${base}/api/sessions`, {
+              method: 'POST',
+              headers: { Cookie: bobCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: 'Bob Term' }),
+            })
+          ).status,
+          201
+        );
+        assert.equal(srv.ptyManager.countUserSessions('usr_alice'), 1);
+        assert.equal(srv.ptyManager.countUserSessions('usr_bob'), 1);
+
+        // Non-admin member cannot call DELETE /api/admin/passkeys/:id -> 403
+        assert.equal(
+          (
+            await fetch(`${base}/api/admin/passkeys/pk-bob-only`, {
+              method: 'DELETE',
+              headers: { Cookie: aliceCookie },
+            })
+          ).status,
+          403
+        );
+
+        // Admin cannot delete the last active admin passkey -> 400
+        assert.equal(
+          (
+            await fetch(`${base}/api/admin/passkeys/pk-admin-only`, {
+              method: 'DELETE',
+              headers: { Cookie: adminCookie },
+            })
+          ).status,
+          400
+        );
+
+        // 2. Admin revokes Alice's last passkey -> terminates Alice's PTYs, invalidates cookie (401), stops wt-sandbox-alice!
+        const revokeAliceRes = await fetch(`${base}/api/admin/passkeys/pk-alice-only`, {
+          method: 'DELETE',
+          headers: { Cookie: adminCookie },
+        });
+        assert.equal(revokeAliceRes.status, 200);
+        const revokeAliceBody = await revokeAliceRes.json();
+        assert.equal(revokeAliceBody.ok, true);
+        assert.equal(revokeAliceBody.remainingPasskeysForUser, 0);
+        assert.equal(revokeAliceBody.sandboxStopped, true);
+        assert.equal(srv.ptyManager.countUserSessions('usr_alice'), 0);
+        assert.equal(runningContainers.has('wt-sandbox-alice'), false);
+        assert.equal(
+          (await fetch(`${base}/api/sessions`, { headers: { Cookie: aliceCookie } })).status,
+          401
+        );
+
+        // 3. Reassigning Bob's only passkey away to new user `carol` -> terminates Bob's PTYs and stops wt-sandbox-bob!
+        const moveBobRes = await fetch(`${base}/api/admin/passkeys/pk-bob-only/assign`, {
+          method: 'POST',
+          headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'carol', displayName: 'Carol', role: 'member' }),
+        });
+        assert.equal(moveBobRes.status, 200);
+        assert.equal(srv.ptyManager.countUserSessions('usr_bob'), 0);
+        assert.equal(runningContainers.has('wt-sandbox-bob'), false);
+
+        // 4. stopAllManagedContainers stops every remaining running sandbox container
+        runningContainers.set('wt-sandbox-carol', 'carol');
+        runningContainers.set('wt-sandbox-extra', 'extra');
+        const stopAllRes = await mockSandbox.stopAllManagedContainers();
+        assert.deepEqual(stopAllRes.stopped.sort(), ['wt-sandbox-carol', 'wt-sandbox-extra']);
+        assert.equal(runningContainers.size, 0);
       } finally {
         await srv.close();
         fs.rmSync(dir, { recursive: true, force: true });

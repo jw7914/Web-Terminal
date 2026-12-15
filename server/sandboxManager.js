@@ -538,4 +538,73 @@ export class SandboxManager {
       throw createHttpError(503, `Failed to remove sandbox container: ${extractErrorText(err)}`);
     }
   }
+
+  async listRunningManagedContainers() {
+    try {
+      const { stdout } = await this._execDocker(
+        [
+          'ps',
+          '--filter',
+          'label=web-terminal.sandbox=true',
+          '--format',
+          '{{.Names}}\t{{.Label "web-terminal.user"}}',
+        ],
+        { timeout: DOCKER_INFO_TIMEOUT_MS }
+      );
+      return stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [containerName, rawUser = ''] = line.split('\t');
+          const username =
+            rawUser.trim() ||
+            (containerName.startsWith('wt-sandbox-')
+              ? containerName.slice('wt-sandbox-'.length)
+              : '');
+          return { containerName: containerName.trim(), username };
+        })
+        .filter((entry) => Boolean(entry.containerName));
+    } catch {
+      return [];
+    }
+  }
+
+  async stopAllManagedContainers() {
+    const running = await this.listRunningManagedContainers();
+    const stopped = [];
+    for (const { containerName } of running) {
+      try {
+        await this._execDocker(['stop', '-t', '3', containerName]);
+        stopped.push(containerName);
+      } catch (err) {
+        if (!isMissingContainerError(err)) {
+          // Best-effort: continue stopping remaining containers
+        }
+      }
+    }
+    return { stopped };
+  }
+
+  async reconcileRunningContainers(activeMemberUsernames) {
+    const activeSet =
+      activeMemberUsernames instanceof Set
+        ? activeMemberUsernames
+        : new Set(Array.isArray(activeMemberUsernames) ? activeMemberUsernames : []);
+    const running = await this.listRunningManagedContainers();
+    const stopped = [];
+    for (const { containerName, username } of running) {
+      if (!username || !activeSet.has(username)) {
+        try {
+          await this._execDocker(['stop', '-t', '3', containerName]);
+          stopped.push(containerName);
+        } catch (err) {
+          if (!isMissingContainerError(err)) {
+            // Best-effort: continue reconciling remaining containers
+          }
+        }
+      }
+    }
+    return { stopped };
+  }
 }

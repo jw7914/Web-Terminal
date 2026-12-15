@@ -150,6 +150,12 @@ export function createTerminalServer(options = {}) {
         }
       }
       ensureDefaultSession();
+      // Best-effort startup reconciliation (only when passkey auth is enabled, so AUTH_REQUIRED=false dev/test instances never stop live sandboxes)
+      if (authManager.authRequired) {
+        await sandboxManager
+          .reconcileRunningContainers(authManager.getActiveSandboxedUsernames())
+          .catch(() => {});
+      }
       return {
         persistence: sessionStore
           ? sessionStore.getStatus()
@@ -281,9 +287,18 @@ export function createTerminalServer(options = {}) {
     res.json({ passkeys: authManager.listPasskeys(req.user.id) });
   });
 
-  app.delete('/api/auth/passkeys/:id', (req, res, next) => {
+  app.delete('/api/auth/passkeys/:id', async (req, res, next) => {
     try {
-      authManager.deletePasskey(req.params.id, req.user.id);
+      const { user, remainingPasskeysForUser } = authManager.deletePasskey(
+        req.params.id,
+        req.user.id
+      );
+      if (user && remainingPasskeysForUser === 0) {
+        ptyManager.terminateUserSessions(user.id);
+        if (user.role === 'member') {
+          await sandboxManager.stopUserContainer(user.username).catch(() => {});
+        }
+      }
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -421,10 +436,41 @@ export function createTerminalServer(options = {}) {
       if (result.user.role === 'member') {
         sandboxManager.ensureUserWorkspaceDir(result.user.username);
       }
+      if (result.previousUser && result.previousUserRemainingPasskeys === 0) {
+        ptyManager.terminateUserSessions(result.previousUser.id);
+        if (result.previousUser.role === 'member') {
+          await sandboxManager.stopUserContainer(result.previousUser.username).catch(() => {});
+        }
+      }
       res.json({
         ok: true,
         user: result.user,
         passkey: result.passkey,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/passkeys/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const { user, remainingPasskeysForUser } = authManager.deletePasskey(req.params.id, null, {
+        allowZeroForMember: true,
+      });
+      let sandboxStopped = false;
+      if (user && remainingPasskeysForUser === 0) {
+        ptyManager.terminateUserSessions(user.id);
+        if (user.role === 'member') {
+          const stopRes = await sandboxManager
+            .stopUserContainer(user.username)
+            .catch(() => null);
+          sandboxStopped = Boolean(stopRes?.ok && stopRes.status === 'exited');
+        }
+      }
+      res.json({
+        ok: true,
+        remainingPasskeysForUser,
+        sandboxStopped,
       });
     } catch (err) {
       next(err);

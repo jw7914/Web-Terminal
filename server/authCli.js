@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import path from 'node:path';
 import { AuthManager } from './auth.js';
+import { SandboxManager } from './sandboxManager.js';
 
 const command = (process.argv[2] || 'status').trim().toLowerCase();
 
@@ -66,7 +68,18 @@ switch (command) {
 
   case 'reset': {
     const { code } = auth.resetAllPasskeys();
+    const workspacesDir =
+      process.env.SANDBOX_WORKSPACES_DIR && process.env.SANDBOX_WORKSPACES_DIR.trim()
+        ? path.resolve(process.env.SANDBOX_WORKSPACES_DIR.trim())
+        : path.join(auth.dataDir, 'workspaces');
+    const sandboxManager = new SandboxManager({ workspacesDir });
+    const { stopped } = await sandboxManager
+      .stopAllManagedContainers()
+      .catch(() => ({ stopped: [] }));
     console.log('All registered passkeys and users have been cleared and existing sessions invalidated.');
+    if (stopped.length > 0) {
+      console.log(`Stopped ${stopped.length} sandbox container(s): ${stopped.join(', ')}`);
+    }
     console.log('New one-time bootstrap setup code:');
     console.log('');
     console.log(`  ${code}`);

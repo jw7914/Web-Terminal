@@ -878,6 +878,12 @@ export class AuthManager {
     passkey.userId = targetUser.id;
     this._persistState();
 
+    const movedFromAnotherUser = Boolean(currentOwner && currentOwner.id !== targetUser.id);
+    const previousUser = movedFromAnotherUser ? this._formatAdminUser(currentOwner) : null;
+    const previousUserRemainingPasskeys = movedFromAnotherUser
+      ? this._countUserPasskeys(currentOwner.id)
+      : null;
+
     return {
       user: this._formatAdminUser(targetUser),
       passkey: {
@@ -887,7 +893,20 @@ export class AuthManager {
         createdAt: passkey.createdAt,
         lastUsedAt: passkey.lastUsedAt,
       },
+      previousUser,
+      previousUserRemainingPasskeys,
     };
+  }
+
+  getActiveSandboxedUsernames() {
+    this._syncFromDisk();
+    const active = new Set();
+    for (const user of this.state.users) {
+      if (user.role === 'member' && !user.disabled && this._countUserPasskeys(user.id) > 0) {
+        active.add(user.username);
+      }
+    }
+    return active;
   }
 
   // --- Setup / Invite code validation ---
@@ -1678,7 +1697,7 @@ export class AuthManager {
     }));
   }
 
-  deletePasskey(id, userId = null) {
+  deletePasskey(id, userId = null, { allowZeroForMember = false } = {}) {
     this._syncFromDisk();
     const idx = this.state.passkeys.findIndex(
       (p) => p.id === id && (!userId || p.userId === userId)
@@ -1687,13 +1706,42 @@ export class AuthManager {
       throw Object.assign(new Error('Passkey not found'), { statusCode: 404 });
     }
     const target = this.state.passkeys[idx];
+    const owner = this.state.users.find((u) => u.id === target.userId) || null;
     const ownerPasskeys = this.state.passkeys.filter((p) => p.userId === target.userId);
-    if (ownerPasskeys.length <= 1) {
+
+    const canLeaveZero = Boolean(allowZeroForMember && owner && owner.role === 'member');
+    if (ownerPasskeys.length <= 1 && !canLeaveZero) {
       throw Object.assign(new Error('Cannot delete the last remaining passkey'), { statusCode: 400 });
     }
-    this.state.passkeys.splice(idx, 1);
+
+    // Extra safety: never allow deleting the last passkey across all active admins
+    if (owner && owner.role === 'admin' && !owner.disabled) {
+      const activeAdminIds = new Set(
+        this.state.users.filter((u) => u.role === 'admin' && !u.disabled).map((u) => u.id)
+      );
+      const otherAdminPasskeyExists = this.state.passkeys.some(
+        (p) => p.id !== target.id && activeAdminIds.has(p.userId)
+      );
+      if (!otherAdminPasskeyExists) {
+        throw Object.assign(new Error('Cannot delete the last active admin passkey'), {
+          statusCode: 400,
+        });
+      }
+    }
+
+    const [deletedPasskey] = this.state.passkeys.splice(idx, 1);
     this._persistState();
-    return true;
+
+    const remainingPasskeysForUser = this._countUserPasskeys(target.userId);
+    return {
+      deletedPasskey: {
+        id: deletedPasskey.id,
+        userId: deletedPasskey.userId,
+        name: deletedPasskey.name,
+      },
+      user: owner ? this._formatAdminUser(owner) : null,
+      remainingPasskeysForUser,
+    };
   }
 
   getSummary() {
