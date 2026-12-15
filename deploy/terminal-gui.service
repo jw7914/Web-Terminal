@@ -25,6 +25,13 @@ Environment="MONGODB_DB=web_terminal"
 # Uncomment to enable the Quick Service Switcher wired to a Flame UI instance:
 # Environment="FLAME_API_URL=http://127.0.0.1:5005"
 # Environment="FLAME_DASHBOARD_URL=https://start.example.com"
+# Optional Docker OS sandbox settings for non-admin member accounts:
+# Environment="SANDBOX_IMAGE=web-terminal-sandbox:latest"
+# Environment="SANDBOX_WORKSPACES_DIR=%h/Web-Terminal/data/workspaces"
+# Environment="SANDBOX_MEMORY=2g"
+# Environment="SANDBOX_CPUS=1"
+# Environment="SANDBOX_PIDS_LIMIT=256"
+# Environment="SANDBOX_AGY_BIN=%h/.local/bin/agy"
 Environment="PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=/usr/bin/node %h/Web-Terminal/server/index.js
 Restart=always

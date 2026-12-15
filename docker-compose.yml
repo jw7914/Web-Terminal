@@ -24,6 +24,12 @@ services:
       MONGODB_DB: "${MONGODB_DB:-web_terminal}"
       FLAME_API_URL: "${FLAME_API_URL:-}"
       FLAME_DASHBOARD_URL: "${FLAME_DASHBOARD_URL:-}"
+      SANDBOX_IMAGE: "${SANDBOX_IMAGE:-}"
+      SANDBOX_WORKSPACES_DIR: "${SANDBOX_WORKSPACES_DIR:-}"
+      SANDBOX_MEMORY: "${SANDBOX_MEMORY:-}"
+      SANDBOX_CPUS: "${SANDBOX_CPUS:-}"
+      SANDBOX_PIDS_LIMIT: "${SANDBOX_PIDS_LIMIT:-}"
+      SANDBOX_AGY_BIN: "${SANDBOX_AGY_BIN:-}"
     volumes:
       - web-terminal-data:/app/data
       # Optional: mount a host workspace directory into the container shell home

@@ -16,7 +16,8 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 - **Terminal Themes & Font Sizing** — Customize color themes and adjust font size directly in the UI.
 - **In-Terminal Search** — Search live scrollback output inside any terminal pane (`Ctrl+Shift+F`).
 - **Transcript `.txt` Export** — Download ANSI-stripped plain-text transcripts of any session.
-- **Passkey Authentication (WebAuthn / FIDO2)** — Mandatory passkey sign-in enabled by default with signed `HttpOnly` session cookies (`wt_session`), multi-device passkey management, single-use invite codes, and CLI lockout recovery.
+- **Passkey Authentication & Multi-User Accounts (WebAuthn / FIDO2)** — Mandatory passkey sign-in enabled by default with signed `HttpOnly` session cookies (`wt_session`), role-based multi-user accounts (`admin` vs. Docker-sandboxed `member`), shareable friend invite links & codes, multi-device passkey management, and CLI lockout recovery.
+- **Isolated Docker OS Sandbox for Members** — Non-admin `member` accounts run inside hardened, resource-limited Docker containers (`--cap-drop=ALL`, `no-new-privileges`, memory/CPU/PID limits) with private MongoDB-backed sessions, a workspace-jailed Files explorer, and zero access to host telemetry, Flame services, or host-side `git`/`jj` execution.
 - **Optional Automation Token Auth** — Also supports a shared bearer or query token (`TERMINAL_GUI_TOKEN`) for scripts and automated tooling.
 
 ## Screenshots & Usage Guide
@@ -223,6 +224,57 @@ To disable mandatory passkey authentication for isolated local development, set 
 AUTH_REQUIRED=false npm start
 ```
 
+## Multi-User & Docker Sandbox
+
+Web-Terminal supports multiple passkey-authenticated user accounts with strict role-based isolation so you can safely share terminal workspaces with friends or teammates without exposing your host machine.
+
+### Roles & Isolation
+
+- **`admin`** — Full host interactive shell access, live host telemetry sidebar, Flame Quick Service Switcher, unrestricted Files & Diffs Explorer (including host `git`/`jj` actions), and the **Users** management modal.
+- **`member`** — Runs inside an isolated per-user Docker container (`--cap-drop=ALL`, `no-new-privileges:true`, CPU/RAM/PID limits) mounted exclusively to their private workspace directory (`<SANDBOX_WORKSPACES_DIR>/<username>` -> `/workspace`). Members get private session lists/WebSockets, a workspace-jailed Files explorer (symlink escapes blocked), and **zero** access to host telemetry, Flame services, `/api/admin/*`, or host-side `git`/`jj` execution (members use `git` inside their container terminal). If Docker is unavailable, member session creation fails closed with `503`.
+- **Sandboxed `agy` Sharing (`SANDBOX_AGY_BIN`)** — When `agy` is installed on the host (auto-detected from `~/.local/bin/agy` or `/usr/local/bin/agy`, or set explicitly via `SANDBOX_AGY_BIN`; set `false`/`none` to disable), Web-Terminal bind-mounts **only the single `agy` binary read-only** at `/usr/local/bin/agy:ro` inside each member container. Host `~/.gemini`, `~/.config`, and credentials are **never** mounted (`HOME=/workspace`), so `agy` and any commands it runs remain strictly confined to that friend's `/workspace` inside the container.
+
+### Inviting Friends (Invite Links & Codes)
+
+Admins can open the **Users** modal from the sidebar footer to create a new user invite (`member` or `admin`). Each invite provides **both**:
+
+- **Shareable Invite Link** — `https://terminal.example.com/invite/XXXX-XXXX-XXXX-XXXX` (or `/?invite=XXXX-XXXX-XXXX-XXXX`), which automatically previews the target account & role and pre-fills the registration form when opened.
+- **Manual Invite Code** — `XXXX-XXXX-XXXX-XXXX`, which can be entered manually on the sign-in screen under **Have an invite code? Register this device**.
+
+Admins can also disable/enable accounts, change roles (immediately terminating active sessions on disable or role change), restart a member's sandbox container, or revoke pending invites from the **Users** modal.
+
+### Migrating an Existing Passkey to a New User
+
+If a friend previously registered a passkey on a single-user installation, reassign that passkey to its own isolated `member` account via the CLI:
+
+```bash
+# 1. Inspect existing passkey IDs
+npm run auth:status
+
+# 2. Assign the passkey to a new member account
+node server/authCli.js assign-passkey <passkeyId> <username> --role member --display-name "<Name>"
+```
+
+### One-Time Host Docker Setup
+
+To enable Docker sandboxing for `member` accounts on a native Linux installation:
+
+1. Grant the host user running `terminal-gui.service` access to the Docker socket and refresh the group membership (log out/in or reboot), then restart the service:
+
+   ```bash
+   sudo usermod -aG docker "$USER"
+   # After refreshing your session/groups:
+   systemctl --user restart terminal-gui.service
+   ```
+
+2. *(Optional)* Build the included developer-ready sandbox image (pre-installed with `bash`, `git`, `curl`, `nano`, `vim`, `python3`, `ripgrep`, `jq`, and common CLI tools) instead of using the default `ubuntu:24.04` image:
+
+   ```bash
+   docker build -f deploy/Dockerfile.sandbox -t web-terminal-sandbox:latest deploy/
+   ```
+
+   Then set `SANDBOX_IMAGE=web-terminal-sandbox:latest` in your environment or `~/.config/systemd/user/terminal-gui.service`.
+
 ## Reverse Proxy & HTTPS (Caddy / Tailscale / LAN)
 
 When running on a local network or private mesh VPN (such as Tailscale or WireGuard), you can access Web-Terminal directly at:
@@ -289,6 +341,12 @@ To keep a host-level installation running automatically in the background across
 | `MONGODB_DB` | `web_terminal` | MongoDB database name used to store persisted terminal sessions (`sessions` collection) |
 | `FLAME_API_URL` | *(disabled)* | Optional Flame UI base URL (e.g. `http://127.0.0.1:5005`) to enable the sidebar Services card |
 | `FLAME_DASHBOARD_URL` | *(unset)* | Optional public Flame UI URL (e.g. `https://start.example.com`) linked in the sidebar Services card header |
+| `SANDBOX_IMAGE` | `ubuntu:24.04` | Docker image used for isolated `member` terminal sandboxes (e.g. `web-terminal-sandbox:latest` built from `deploy/Dockerfile.sandbox`) |
+| `SANDBOX_WORKSPACES_DIR` | `<DATA_DIR>/workspaces` | Host directory where per-user member workspaces (`<username>/`) are stored and bind-mounted to `/workspace` |
+| `SANDBOX_MEMORY` | `2g` | Docker memory limit (`--memory`) per member sandbox container |
+| `SANDBOX_CPUS` | `1` | Docker CPU quota (`--cpus`) per member sandbox container |
+| `SANDBOX_PIDS_LIMIT` | `256` | Maximum process/thread limit (`--pids-limit`) per member sandbox container |
+| `SANDBOX_AGY_BIN` | *(auto-detect `~/.local/bin/agy`)* | Host `agy` binary bind-mounted read-only at `/usr/local/bin/agy:ro` inside member sandboxes (`false`/`none` to disable; host `~/.gemini` is never mounted) |
 | `SHELL` | System `$SHELL` (fallback `/bin/bash`, `/bin/sh`) | Default shell executable spawned for new PTY sessions |
 
 ## Security Note
@@ -303,12 +361,17 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 ## API Overview
 
 - `GET /api/health` — Public server health and uptime
-- `GET /api/auth/status` — Public auth status, RP ID/origin info, and passkey presence
+- `GET /api/auth/status` — Public auth status, multi-user flag, RP ID/origin info, and passkey presence
+- `GET /api/auth/invite-preview` — Public preview of a pending invite code/link (`?code=...`) returning target username, role, and expiry
 - `POST /api/auth/register/options` & `POST /api/auth/register/verify` — WebAuthn passkey registration (requires setup/invite code or active session)
 - `POST /api/auth/login/options` & `POST /api/auth/login/verify` — WebAuthn passkey authentication
 - `POST /api/auth/logout` — Clear session cookie
-- `GET /api/auth/passkeys` & `DELETE /api/auth/passkeys/:id` — List or revoke registered passkeys (protected)
-- `POST /api/auth/invite` — Generate a 15-minute single-use device invite code (protected)
+- `GET /api/auth/passkeys` & `DELETE /api/auth/passkeys/:id` — List or revoke your registered passkeys (protected)
+- `POST /api/auth/invite` — Generate a 15-minute single-use device invite code & link for your account (protected)
+- `GET /api/admin/users` — List all users, passkey counts, sandbox container status, and active invites (admin only)
+- `POST /api/admin/invites` & `DELETE /api/admin/invites/:id` — Create or revoke single-use user invite codes & shareable invite links (admin only)
+- `PATCH /api/admin/users/:id` & `DELETE /api/admin/users/:id` — Update a user's role or disabled state (immediately terminates live sessions on disable or role change) or delete a user account (admin only)
+- `POST /api/admin/users/:id/sandbox/restart` — Restart a member's isolated Docker sandbox container (admin only)
 - `GET /api/system` — Host OS, IP addresses, CPU, memory, disk, and load metrics (protected)
 - `GET /api/services` — Discover homelab services & live health status from Flame UI when `FLAME_API_URL` is configured (`?refresh=1` to bypass cache) (protected)
 - `GET /api/sessions` — List active and exited PTY sessions (protected)
