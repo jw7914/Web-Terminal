@@ -62,8 +62,7 @@ interface SidebarProps {
   onDownloadTranscript: () => void;
   authRequired?: boolean;
   currentUser?: CurrentUserInfo | null;
-  onOpenPasskeysModal?: () => void;
-  onOpenUsersModal?: () => void;
+  onOpenAccessModal?: () => void;
   onSignOut?: () => void;
 }
 
@@ -101,8 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDownloadTranscript,
   authRequired = false,
   currentUser = null,
-  onOpenPasskeysModal,
-  onOpenUsersModal,
+  onOpenAccessModal,
   onSignOut,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -804,55 +802,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
 
             {authRequired && (
-              <div className="space-y-1.5 pt-1.5 border-t border-white/10">
-                <div className="flex items-center gap-1.5">
-                  {isAdmin && onOpenUsersModal && (
-                    <button
-                      type="button"
-                      onClick={onOpenUsersModal}
-                      data-testid="sidebar-users-btn"
-                      title="Manage users, invites, and sandboxes"
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#0069ff]/20 hover:bg-[#0069ff]/30 border border-[#0080ff]/40 text-[11.5px] font-medium text-[#bfdbfe] hover:text-white transition-colors"
-                    >
-                      <Users className="w-3.5 h-3.5 text-[#60a5fa]" />
-                      <span>Users</span>
-                    </button>
+              <div className="flex items-center gap-1.5 pt-1.5 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={onOpenAccessModal}
+                  data-testid="sidebar-access-btn"
+                  title={
+                    isAdmin
+                      ? 'Manage users, sandboxes, passkeys & invites'
+                      : 'Manage registered passkeys & device invites'
+                  }
+                  className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md border text-[11.5px] font-medium whitespace-nowrap transition-colors ${
+                    isAdmin
+                      ? 'bg-[#0069ff]/20 hover:bg-[#0069ff]/30 border-[#0080ff]/40 text-[#bfdbfe] hover:text-white'
+                      : 'bg-white/[0.07] hover:bg-white/[0.12] border-white/10 text-slate-200 hover:text-white'
+                  }`}
+                >
+                  {isAdmin ? (
+                    <Users className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />
+                  ) : (
+                    <KeyRound className="w-3.5 h-3.5 text-[#3b9eff] shrink-0" />
                   )}
-                  <button
-                    type="button"
-                    onClick={onOpenPasskeysModal}
-                    data-testid="sidebar-passkeys-btn"
-                    title="Manage registered passkeys & device invites"
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-[11.5px] font-medium text-slate-200 hover:text-white transition-colors"
-                  >
-                    <KeyRound className="w-3.5 h-3.5 text-[#3b9eff]" />
-                    <span>Passkeys</span>
-                  </button>
-                  {!(isAdmin && onOpenUsersModal) && (
-                    <button
-                      type="button"
-                      onClick={onSignOut}
-                      data-testid="sidebar-signout-btn"
-                      title="Sign out of Terminal"
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-red-500/20 border border-white/10 hover:border-red-400/35 text-[11.5px] font-medium text-slate-200 hover:text-red-200 transition-colors"
-                    >
-                      <LogOut className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Sign Out</span>
-                    </button>
-                  )}
-                </div>
-                {isAdmin && onOpenUsersModal && (
-                  <button
-                    type="button"
-                    onClick={onSignOut}
-                    data-testid="sidebar-signout-btn"
-                    title="Sign out of Terminal"
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-red-500/20 border border-white/10 hover:border-red-400/35 text-[11.5px] font-medium text-slate-200 hover:text-red-200 transition-colors"
-                  >
-                    <LogOut className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Sign Out</span>
-                  </button>
-                )}
+                  <span className="truncate">{isAdmin ? 'Users & Passkeys' : 'Passkeys'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  data-testid="sidebar-signout-btn"
+                  title="Sign out of Terminal"
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-red-500/20 border border-white/10 hover:border-red-400/35 text-[11.5px] font-medium text-slate-200 hover:text-red-200 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>Sign Out</span>
+                </button>
               </div>
             )}
 

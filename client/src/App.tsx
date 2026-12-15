@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { startRegistration } from '@simplewebauthn/browser';
 import { Terminal, Plus, AlertCircle, X, RefreshCw } from 'lucide-react';
 import { ApiError, api, setUnauthorizedHandler } from './api';
 import type {
@@ -46,8 +45,7 @@ import { NewSessionModal } from './components/NewSessionModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { PasteModal } from './components/PasteModal';
 import { AuthGate } from './components/AuthGate';
-import { PasskeysModal } from './components/PasskeysModal';
-import { UsersModal } from './components/UsersModal';
+import { AccessModal } from './components/AccessModal';
 
 const STORAGE_THEME_KEY = 'termocean_theme';
 const STORAGE_FONT_KEY = 'termocean_font_size';
@@ -239,8 +237,7 @@ export const App: React.FC = () => {
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [confirmDeleteSession, setConfirmDeleteSession] = useState<SessionInfo | null>(null);
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
-  const [passkeysModalOpen, setPasskeysModalOpen] = useState(false);
-  const [usersModalOpen, setUsersModalOpen] = useState(false);
+  const [accessModalOpen, setAccessModalOpen] = useState(false);
 
   // Refs
   const paneHandlesRef = useRef<Map<string, TerminalPaneHandle>>(new Map());
@@ -383,8 +380,7 @@ export const App: React.FC = () => {
     setNewModalOpen(false);
     setConfirmDeleteSession(null);
     setPasteModalOpen(false);
-    setPasskeysModalOpen(false);
-    setUsersModalOpen(false);
+    setAccessModalOpen(false);
   }, []);
 
   const handleUnauthorized = useCallback(() => {
@@ -1223,8 +1219,7 @@ export const App: React.FC = () => {
         newModalOpen ||
         confirmDeleteSession !== null ||
         pasteModalOpen ||
-        passkeysModalOpen ||
-        usersModalOpen
+        accessModalOpen
       ) {
         return;
       }
@@ -1280,8 +1275,7 @@ export const App: React.FC = () => {
     newModalOpen,
     confirmDeleteSession,
     pasteModalOpen,
-    passkeysModalOpen,
-    usersModalOpen,
+    accessModalOpen,
     zoomedPaneId,
     focusPaneById,
     handleToggleZoomPane,
@@ -1565,8 +1559,7 @@ export const App: React.FC = () => {
         onDownloadTranscript={handleDownloadTranscript}
         authRequired={authStatus.authRequired}
         currentUser={currentUser}
-        onOpenPasskeysModal={() => setPasskeysModalOpen(true)}
-        onOpenUsersModal={isAdmin ? () => setUsersModalOpen(true) : undefined}
+        onOpenAccessModal={() => setAccessModalOpen(true)}
         onSignOut={() => void handleSignOut()}
       />
 
@@ -1844,57 +1837,12 @@ export const App: React.FC = () => {
       />
 
       {authStatus.authRequired && (
-        <PasskeysModal
-          open={passkeysModalOpen}
+        <AccessModal
+          open={accessModalOpen}
           authStatus={authStatus}
           isAdmin={isAdmin}
-          onOpenUsersModal={
-            isAdmin
-              ? () => {
-                  setPasskeysModalOpen(false);
-                  setUsersModalOpen(true);
-                }
-              : undefined
-          }
-          onClose={() => setPasskeysModalOpen(false)}
-          onPasskeysChanged={async () => {
-            await refreshAuthStatus(false);
-          }}
-        />
-      )}
-
-      {authStatus.authRequired && isAdmin && (
-        <UsersModal
-          open={usersModalOpen}
-          currentUserId={currentUserId}
-          currentPasskeyId={authStatus.currentPasskeyId}
-          isSecureOrigin={authStatus.isSecureOrigin}
-          onClose={() => setUsersModalOpen(false)}
-          onLoad={() => api.getAdminUsers()}
-          onCreateInvite={(input) => api.createUserInvite(input)}
-          onRevokeInvite={async (inviteId) => {
-            await api.revokeUserInvite(inviteId);
-          }}
-          onUpdateUser={async (userId, patch) => {
-            await api.updateAdminUser(userId, patch);
-          }}
-          onDeleteUser={async (userId) => {
-            await api.deleteAdminUser(userId);
-          }}
-          onRestartSandbox={async (userId) => {
-            await api.restartUserSandbox(userId);
-          }}
-          onRegisterNewUserPasskey={async ({ username, displayName, role, passkeyName }) => {
-            const { options, challengeId } = await api.getRegisterOptions({
-              name: passkeyName,
-              newUser: { username, displayName, role },
-            });
-            const response = await startRegistration({ optionsJSON: options });
-            await api.verifyRegistration({ response, challengeId, name: passkeyName });
-            await refreshAuthStatus(false);
-          }}
-          onAssignPasskey={async (passkeyId, input) => {
-            await api.assignPasskeyToUser(passkeyId, input);
+          onClose={() => setAccessModalOpen(false)}
+          onAuthChanged={async () => {
             await refreshAuthStatus(false);
           }}
         />

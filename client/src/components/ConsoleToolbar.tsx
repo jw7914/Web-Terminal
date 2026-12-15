@@ -10,7 +10,7 @@ import {
   Columns3,
   Scale,
   Search,
-  Keyboard,
+  MoreHorizontal,
   Copy,
   ClipboardPaste,
   Maximize2,
@@ -65,12 +65,12 @@ interface ConsoleToolbarProps {
 }
 
 const CONTROL_KEYS = [
-  { label: '^C', name: 'Ctrl+C', desc: 'Interrupt process', seq: '\x03' },
-  { label: '^D', name: 'Ctrl+D', desc: 'Send EOF / logout', seq: '\x04' },
-  { label: '^L', name: 'Ctrl+L', desc: 'Redraw / clear screen', seq: '\x0c' },
-  { label: '^Z', name: 'Ctrl+Z', desc: 'Suspend process', seq: '\x1a' },
-  { label: '^A', name: 'Ctrl+A', desc: 'Start of line', seq: '\x01' },
-  { label: '^E', name: 'Ctrl+E', desc: 'End of line', seq: '\x05' },
+  { label: '^C', title: 'Ctrl+C — Interrupt process', seq: '\x03' },
+  { label: '^D', title: 'Ctrl+D — Send EOF / logout', seq: '\x04' },
+  { label: '^Z', title: 'Ctrl+Z — Suspend process', seq: '\x1a' },
+  { label: '^L', title: 'Ctrl+L — Redraw screen', seq: '\x0c' },
+  { label: 'Esc', title: 'Escape key', seq: '\x1b' },
+  { label: 'Tab', title: 'Tab completion', seq: '\t' },
 ];
 
 export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
@@ -108,7 +108,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   onToggleFullscreen,
   onReconnect,
 }) => {
-  const [keysMenuOpen, setKeysMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [layoutsMenuOpen, setLayoutsMenuOpen] = useState(false);
   const [copiedFlash, setCopiedFlash] = useState(false);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
@@ -117,7 +117,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
     position: 'before' | 'after';
   } | null>(null);
   const draggedIdRef = useRef<string | null>(null);
-  const keysMenuRef = useRef<HTMLDivElement>(null);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
   const layoutsMenuRef = useRef<HTMLDivElement>(null);
 
   const clearDragState = () => {
@@ -133,10 +133,10 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
     e.dataTransfer.getData('text/plain');
 
   useEffect(() => {
-    if (!keysMenuOpen && !layoutsMenuOpen) return;
+    if (!toolsMenuOpen && !layoutsMenuOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (keysMenuOpen && keysMenuRef.current && !keysMenuRef.current.contains(e.target as Node)) {
-        setKeysMenuOpen(false);
+      if (toolsMenuOpen && toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
       }
       if (
         layoutsMenuOpen &&
@@ -146,19 +146,39 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
         setLayoutsMenuOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setToolsMenuOpen(false);
+        setLayoutsMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [keysMenuOpen, layoutsMenuOpen]);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [toolsMenuOpen, layoutsMenuOpen]);
 
   const handleCopy = async () => {
     const ok = await onCopySelection();
     if (ok) {
       setCopiedFlash(true);
-      setTimeout(() => setCopiedFlash(false), 1500);
+      window.setTimeout(() => {
+        setCopiedFlash(false);
+        setToolsMenuOpen(false);
+      }, 650);
+    } else {
+      setToolsMenuOpen(false);
     }
   };
 
+  const showTerminalActions = activeView === 'terminal' || explorerSplit;
   const connState = activePaneStatus?.connectionState ?? 'connecting';
+  const connectedTooltip =
+    activePaneStatus?.latencyMs != null
+      ? `Connected • ${activePaneStatus.latencyMs}ms`
+      : 'Connected';
 
   return (
     <header
@@ -345,20 +365,20 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
         </div>
       </div>
 
-      {/* Right: Live Status + Quick Actions + Workspace View Switcher */}
+      {/* Right: Compact Connection Status + Consolidated Menus + Workspace View Switcher */}
       <div className="flex items-center gap-1 shrink-0">
-        {/* Connection Status Pill */}
-        <div className="flex items-center gap-1.5 mr-0.5">
+        {/* Compact Connection Status */}
+        <div className="flex items-center mr-0.5">
           {connState === 'connected' ? (
             <span
               data-testid="connection-status"
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#15cd72]/15 text-[#4ade80] border border-[#15cd72]/30 whitespace-nowrap"
+              title={connectedTooltip}
+              aria-label={connectedTooltip}
+              className="inline-flex items-center gap-1.5 px-1.5 xl:px-2 py-1 xl:py-0.5 rounded-full text-[11px] font-medium xl:bg-[#15cd72]/10 text-[#4ade80] xl:border xl:border-[#15cd72]/25 whitespace-nowrap"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-[#15cd72]" />
-              <span className="hidden xl:inline">Connected</span>
+              <span className="w-2 h-2 rounded-full bg-[#15cd72] shadow-[0_0_6px_rgba(21,205,114,0.75)] shrink-0" />
               {activePaneStatus?.latencyMs != null && (
-                <span className="font-mono text-[10px] opacity-85">
-                  <span className="hidden xl:inline">• </span>
+                <span className="hidden xl:inline font-mono text-[10px] opacity-90">
                   {activePaneStatus.latencyMs}ms
                 </span>
               )}
@@ -366,7 +386,8 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           ) : connState === 'reconnecting' || connState === 'connecting' ? (
             <span
               data-testid="connection-status"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-400/30 whitespace-nowrap"
+              title={connState === 'connecting' ? 'Connecting...' : 'Reconnecting...'}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-400/30 whitespace-nowrap"
             >
               <RefreshCw className="w-3 h-3 animate-spin" />
               <span className="hidden xl:inline">
@@ -376,353 +397,344 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
           ) : connState === 'exited' ? (
             <span
               data-testid="connection-status"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-500/15 text-slate-300 border border-slate-500/30 whitespace-nowrap"
+              title={`Session exited (${activePaneStatus?.exitCode ?? 0})`}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-500/15 text-slate-300 border border-slate-500/30 whitespace-nowrap"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-              Exited ({activePaneStatus?.exitCode ?? 0})
+              <span className="hidden sm:inline">Exited</span>
             </span>
           ) : (
             <button
               type="button"
               onClick={onReconnect}
               data-testid="connection-status"
+              title="Disconnected — click to reconnect"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-red-300 border border-red-400/30 hover:bg-red-500/25 whitespace-nowrap"
             >
-              Retry
-            </button>
-          )}
-
-          {activePaneStatus && activePaneStatus.cols > 0 && (
-            <span
-              data-testid="terminal-dims"
-              className="hidden md:inline-block font-mono text-[11px] text-[#94a3b8] tabular-nums"
-              title="Terminal columns × rows"
-            >
-              {activePaneStatus.cols}×{activePaneStatus.rows}
-            </span>
-          )}
-
-          {paneCount > 1 && (
-            <button
-              type="button"
-              onClick={onToggleZoomPane}
-              data-testid="topbar-pane-count-badge"
-              className={`hidden lg:inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border transition-colors ${
-                isZoomed
-                  ? 'text-white bg-[#0069ff] border-[#3b9eff]'
-                  : 'text-[#60a5fa] bg-[#0069ff]/20 border-[#0069ff]/35 hover:bg-[#0069ff]/30'
-              }`}
-              title={
-                isZoomed
-                  ? `${paneCount} panes active (Zoomed — click or Alt+Shift+Z to restore)`
-                  : `${paneCount} split panes active (click or Alt+Shift+Z to zoom focused pane)`
-              }
-            >
-              <span>{paneCount}p</span>
-              {isZoomed && <span>• ZOOM</span>}
+              <RefreshCw className="w-3 h-3" />
+              <span>Retry</span>
             </button>
           )}
         </div>
 
-        <div className="h-4 w-px bg-[#2d3540] mx-0.5 hidden sm:block" />
-
-        {(activeView === 'terminal' || explorerSplit) && (
-          <>
-            {/* Quick Split Right */}
+        {/* Consolidated Pane Layouts Dropdown (with inline pane-count / ZOOM badge) */}
+        {showTerminalActions && (
+          <div className="relative" ref={layoutsMenuRef}>
             <button
               type="button"
-              disabled={!canSplitMore}
-              onClick={onSplitRight}
-              data-testid="split-pane-toggle"
+              onClick={() => {
+                setToolsMenuOpen(false);
+                setLayoutsMenuOpen((v) => !v);
+              }}
+              data-testid="pane-layouts-btn"
               title={
-                canSplitMore
-                  ? 'Split focused terminal right (Alt+Shift+D)'
-                  : 'Maximum 8 split panes reached'
+                isZoomed
+                  ? `${paneCount} panes active (Zoomed) — split layouts & pane actions`
+                  : paneCount > 1
+                    ? `${paneCount} split panes active — split layouts & pane actions`
+                    : 'Terminal split layouts & pane actions'
               }
-              aria-label="Split terminal right"
-              className={`p-1.5 rounded-md transition-colors disabled:opacity-35 disabled:pointer-events-none ${
-                paneCount > 1
-                  ? 'text-[#60a5fa] hover:text-white hover:bg-[#0069ff]/30'
-                  : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
+              aria-label="Terminal split layouts"
+              aria-expanded={layoutsMenuOpen}
+              className={`h-7 px-1.5 inline-flex items-center gap-1 rounded-md transition-colors ${
+                isZoomed
+                  ? 'bg-[#0069ff] text-white'
+                  : layoutsMenuOpen || paneCount > 1
+                    ? 'bg-[#262d38] text-[#60a5fa]'
+                    : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
               }`}
             >
-              <Columns2 className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Quick Split Down */}
-            <button
-              type="button"
-              disabled={!canSplitMore}
-              onClick={onSplitDown}
-              data-testid="split-down-btn"
-              title={
-                canSplitMore
-                  ? 'Split focused terminal down (Alt+Shift+S)'
-                  : 'Maximum 8 split panes reached'
-              }
-              aria-label="Split terminal down"
-              className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] disabled:opacity-35 disabled:pointer-events-none transition-colors"
-            >
-              <Rows2 className="w-3.5 h-3.5" />
-            </button>
-
-            {/* tmux-style Pane Layouts & Actions Menu */}
-            <div className="relative" ref={layoutsMenuRef}>
-              <button
-                type="button"
-                onClick={() => setLayoutsMenuOpen((v) => !v)}
-                data-testid="pane-layouts-btn"
-                title="Terminal split layouts & tmux pane actions"
-                aria-label="Terminal split layouts"
-                aria-expanded={layoutsMenuOpen}
-                className={`p-1.5 rounded-md transition-colors ${
-                  layoutsMenuOpen || paneCount > 1
-                    ? 'bg-[#262d38] text-[#60a5fa]'
-                    : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-              </button>
-
-              {layoutsMenuOpen && (
-                <div
-                  data-testid="pane-layouts-menu"
-                  className="absolute right-0 mt-1.5 w-56 rounded-lg bg-[#1e242c] border border-[#2d3540] shadow-xl shadow-black/50 py-1.5 z-40"
-                >
-                  <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
-                    Split Focused Pane
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!canSplitMore}
-                    onClick={() => {
-                      onSplitRight();
-                      setLayoutsMenuOpen(false);
-                    }}
-                    className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] disabled:opacity-35 transition-colors"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Columns2 className="w-3.5 h-3.5 text-[#3b9eff]" />
-                      Split Right
-                    </span>
-                    <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧D</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canSplitMore}
-                    onClick={() => {
-                      onSplitDown();
-                      setLayoutsMenuOpen(false);
-                    }}
-                    className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] disabled:opacity-35 transition-colors"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Rows2 className="w-3.5 h-3.5 text-[#3b9eff]" />
-                      Split Down
-                    </span>
-                    <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧S</kbd>
-                  </button>
-
-                  <div className="my-1.5 border-t border-[#2d3540]" />
-                  <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
-                    Layout Presets
-                  </div>
-                  {(
-                    [
-                      { id: 'single', label: 'Single Pane', hint: '1', icon: Square },
-                      { id: 'cols-2', label: '2 Columns', hint: '1 | 2', icon: Columns2 },
-                      { id: 'rows-2', label: '2 Rows', hint: '1 / 2', icon: Rows2 },
-                      { id: 'cols-3', label: '3 Columns', hint: '1 | 2 | 3', icon: Columns3 },
-                      {
-                        id: 'main-left',
-                        label: 'Main + Stack',
-                        hint: '1 | 2/3',
-                        icon: LayoutPanelLeft,
-                      },
-                      { id: 'grid-2x2', label: '2×2 Grid', hint: '4 panes', icon: LayoutGrid },
-                    ] as const
-                  ).map((preset) => {
-                    const Icon = preset.icon;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-testid={`layout-preset-${preset.id}`}
-                        onClick={() => {
-                          onApplyLayoutPreset(preset.id);
-                          setLayoutsMenuOpen(false);
-                        }}
-                        className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Icon className="w-3.5 h-3.5 text-[#94a3b8]" />
-                          {preset.label}
-                        </span>
-                        <span className="text-[10px] font-mono text-[#64748b]">{preset.hint}</span>
-                      </button>
-                    );
-                  })}
-
-                  {paneCount > 1 && (
-                    <>
-                      <div className="my-1.5 border-t border-[#2d3540]" />
-                      <button
-                        type="button"
-                        data-testid="pane-equalize-btn"
-                        onClick={() => {
-                          onEqualizePanes();
-                          setLayoutsMenuOpen(false);
-                        }}
-                        className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Scale className="w-3.5 h-3.5 text-[#3b9eff]" />
-                          Equalize Splits
-                        </span>
-                        <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧E</kbd>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="pane-zoom-menu-btn"
-                        onClick={() => {
-                          onToggleZoomPane();
-                          setLayoutsMenuOpen(false);
-                        }}
-                        className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          {isZoomed ? (
-                            <Minimize2 className="w-3.5 h-3.5 text-[#3b9eff]" />
-                          ) : (
-                            <Maximize2 className="w-3.5 h-3.5 text-[#3b9eff]" />
-                          )}
-                          {isZoomed ? 'Unzoom Pane' : 'Zoom Focused Pane'}
-                        </span>
-                        <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧Z</kbd>
-                      </button>
-                    </>
-                  )}
-
-                  <div className="mt-1.5 pt-1.5 px-3 border-t border-[#2d3540] text-[10px] text-[#64748b]">
-                    Alt+Arrows: Move focus • Up to 8 panes
-                  </div>
-                </div>
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+              {(paneCount > 1 || isZoomed) && (
+                <span className="font-mono text-[10px] font-semibold leading-none">
+                  {isZoomed ? 'ZOOM' : `${paneCount}p`}
+                </span>
               )}
-            </div>
-
-            {/* Search */}
-            <button
-              type="button"
-              onClick={onToggleSearch}
-              data-testid="search-toggle-btn"
-              title="Search terminal (Ctrl+Shift+F)"
-              aria-label="Search terminal"
-              className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
-            >
-              <Search className="w-3.5 h-3.5" />
             </button>
 
-            {/* Keys Menu (^C, ^D, ^L, ^Z, Clear) */}
-            <div className="relative" ref={keysMenuRef}>
-              <button
-                type="button"
-                onClick={() => setKeysMenuOpen((v) => !v)}
-                data-testid="keys-menu-btn"
-                title="Send control keys (^C, ^D, ^L, ^Z, Clear)"
-                aria-label="Send control keys"
-                className={`p-1.5 rounded-md transition-colors ${
-                  keysMenuOpen
-                    ? 'bg-[#262d38] text-[#60a5fa]'
-                    : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
-                }`}
+            {layoutsMenuOpen && (
+              <div
+                data-testid="pane-layouts-menu"
+                className="absolute right-0 mt-1.5 w-56 max-w-[calc(100vw-16px)] rounded-lg bg-[#1e242c] border border-[#2d3540] shadow-xl shadow-black/50 py-1.5 z-40"
               >
-                <Keyboard className="w-3.5 h-3.5" />
-              </button>
+                <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
+                  Split Focused Pane
+                </div>
+                <button
+                  type="button"
+                  disabled={!canSplitMore}
+                  onClick={() => {
+                    onSplitRight();
+                    setLayoutsMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] disabled:opacity-35 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Columns2 className="w-3.5 h-3.5 text-[#3b9eff]" />
+                    Split Right
+                  </span>
+                  <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧D</kbd>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canSplitMore}
+                  onClick={() => {
+                    onSplitDown();
+                    setLayoutsMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] disabled:opacity-35 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Rows2 className="w-3.5 h-3.5 text-[#3b9eff]" />
+                    Split Down
+                  </span>
+                  <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧S</kbd>
+                </button>
 
-              {keysMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-52 rounded-lg bg-[#1e242c] border border-[#2d3540] shadow-xl shadow-black/40 py-1 z-30">
-                  {CONTROL_KEYS.map((item) => (
+                <div className="my-1.5 border-t border-[#2d3540]" />
+                <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
+                  Layout Presets
+                </div>
+                {(
+                  [
+                    { id: 'single', label: 'Single Pane', hint: '1', icon: Square },
+                    { id: 'cols-2', label: '2 Columns', hint: '1 | 2', icon: Columns2 },
+                    { id: 'rows-2', label: '2 Rows', hint: '1 / 2', icon: Rows2 },
+                    { id: 'cols-3', label: '3 Columns', hint: '1 | 2 | 3', icon: Columns3 },
+                    {
+                      id: 'main-left',
+                      label: 'Main + Stack',
+                      hint: '1 | 2/3',
+                      icon: LayoutPanelLeft,
+                    },
+                    { id: 'grid-2x2', label: '2×2 Grid', hint: '4 panes', icon: LayoutGrid },
+                  ] as const
+                ).map((preset) => {
+                  const Icon = preset.icon;
+                  return (
                     <button
-                      key={item.name}
+                      key={preset.id}
                       type="button"
+                      data-testid={`layout-preset-${preset.id}`}
                       onClick={() => {
-                        onSendControlKey(item.seq);
-                        setKeysMenuOpen(false);
+                        onApplyLayoutPreset(preset.id);
+                        setLayoutsMenuOpen(false);
                       }}
                       className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
                     >
-                      <span className="text-[#cbd5e1]">{item.desc}</span>
-                      <kbd className="px-1.5 py-0.5 rounded bg-[#151a21] border border-[#2d3540] font-mono text-[10px] font-semibold text-[#e2e8f0]">
-                        {item.name}
-                      </kbd>
+                      <span className="inline-flex items-center gap-2">
+                        <Icon className="w-3.5 h-3.5 text-[#94a3b8]" />
+                        {preset.label}
+                      </span>
+                      <span className="text-[10px] font-mono text-[#64748b]">{preset.hint}</span>
                     </button>
-                  ))}
-                  <div className="my-1 border-t border-[#2d3540]" />
+                  );
+                })}
+
+                {paneCount > 1 && (
+                  <>
+                    <div className="my-1.5 border-t border-[#2d3540]" />
+                    <button
+                      type="button"
+                      data-testid="pane-equalize-btn"
+                      onClick={() => {
+                        onEqualizePanes();
+                        setLayoutsMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Scale className="w-3.5 h-3.5 text-[#3b9eff]" />
+                        Equalize Splits
+                      </span>
+                      <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧E</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="pane-zoom-menu-btn"
+                      onClick={() => {
+                        onToggleZoomPane();
+                        setLayoutsMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {isZoomed ? (
+                          <Minimize2 className="w-3.5 h-3.5 text-[#3b9eff]" />
+                        ) : (
+                          <Maximize2 className="w-3.5 h-3.5 text-[#3b9eff]" />
+                        )}
+                        {isZoomed ? 'Unzoom Pane' : 'Zoom Focused Pane'}
+                      </span>
+                      <kbd className="text-[10px] font-mono text-[#64748b]">Alt+⇧Z</kbd>
+                    </button>
+                  </>
+                )}
+
+                <div className="mt-1.5 pt-1.5 px-3 border-t border-[#2d3540] text-[10px] text-[#64748b]">
+                  Alt+Arrows: Move focus • Up to 8 panes
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Consolidated More / Terminal Tools Dropdown */}
+        <div
+          className={`relative ${!showTerminalActions ? 'hidden sm:block' : ''}`}
+          ref={toolsMenuRef}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setLayoutsMenuOpen(false);
+              setToolsMenuOpen((v) => !v);
+            }}
+            data-testid="terminal-tools-menu-btn"
+            title="Terminal tools, control keys & actions"
+            aria-label="Terminal tools"
+            aria-expanded={toolsMenuOpen}
+            className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition-colors ${
+              toolsMenuOpen
+                ? 'bg-[#262d38] text-[#60a5fa]'
+                : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38]'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+
+          {toolsMenuOpen && (
+            <div
+              data-testid="terminal-tools-menu"
+              className="absolute right-0 mt-1.5 w-60 max-w-[calc(100vw-16px)] rounded-lg bg-[#1e242c] border border-[#2d3540] shadow-xl shadow-black/50 py-1.5 z-40"
+            >
+              {showTerminalActions && (
+                <>
+                  <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
+                    Quick Actions
+                  </div>
                   <button
                     type="button"
+                    data-testid="tools-search-btn"
                     onClick={() => {
-                      onClearTerminal();
-                      setKeysMenuOpen(false);
+                      onToggleSearch();
+                      setToolsMenuOpen(false);
                     }}
                     className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
                   >
-                    <span className="inline-flex items-center gap-1.5 text-[#cbd5e1]">
-                      <Trash className="w-3.5 h-3.5 text-[#94a3b8]" />
-                      Clear scrollback
+                    <span className="inline-flex items-center gap-2">
+                      <Search className="w-3.5 h-3.5 text-[#3b9eff]" />
+                      Search Terminal
                     </span>
-                    <span className="text-[10px] font-mono text-[#94a3b8]">Clear</span>
+                    <kbd className="text-[10px] font-mono text-[#64748b]">Ctrl+⇧F</kbd>
                   </button>
-                </div>
+
+                  <button
+                    type="button"
+                    data-testid="tools-paste-btn"
+                    onClick={() => {
+                      onPasteClipboard();
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <ClipboardPaste className="w-3.5 h-3.5 text-[#3b9eff]" />
+                      Paste
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="tools-copy-btn"
+                    onClick={() => void handleCopy()}
+                    className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {copiedFlash ? (
+                        <Check className="w-3.5 h-3.5 text-[#15cd72]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-[#3b9eff]" />
+                      )}
+                      {copiedFlash ? (
+                        <span className="text-[#4ade80] font-medium">Copied!</span>
+                      ) : (
+                        'Copy Selection'
+                      )}
+                    </span>
+                    <kbd className="text-[10px] font-mono text-[#64748b]">Ctrl+⇧C</kbd>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="tools-clear-btn"
+                    onClick={() => {
+                      onClearTerminal();
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Trash className="w-3.5 h-3.5 text-[#94a3b8]" />
+                      Clear Terminal
+                    </span>
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                data-testid="fullscreen-btn"
+                onClick={() => {
+                  onToggleFullscreen();
+                  setToolsMenuOpen(false);
+                }}
+                className="hidden sm:flex w-full px-3 py-1.5 items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+              >
+                <span className="inline-flex items-center gap-2">
+                  {isFullscreen ? (
+                    <Minimize2 className="w-3.5 h-3.5 text-[#3b9eff]" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5 text-[#3b9eff]" />
+                  )}
+                  {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                </span>
+              </button>
+
+              {showTerminalActions && (
+                <>
+                  <div className="my-1.5 border-t border-[#2d3540]" />
+                  <div className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
+                    Control Keys
+                  </div>
+                  <div
+                    data-testid="tools-control-keys"
+                    className="px-2.5 pb-1 grid grid-cols-3 gap-1.5"
+                  >
+                    {CONTROL_KEYS.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        title={item.title}
+                        onClick={() => {
+                          onSendControlKey(item.seq);
+                          setToolsMenuOpen(false);
+                        }}
+                        className="h-8 rounded-md bg-[#11161e] hover:bg-[#0069ff]/25 active:bg-[#0069ff]/40 border border-[#2d3540] hover:border-[#0080ff]/50 font-mono text-[11.5px] font-semibold text-[#e2e8f0] hover:text-white transition-colors"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
-
-            {/* Copy Selection */}
-            <button
-              type="button"
-              onClick={handleCopy}
-              title="Copy selection (Ctrl+Shift+C)"
-              aria-label="Copy selection"
-              className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
-            >
-              {copiedFlash ? (
-                <Check className="w-3.5 h-3.5 text-[#15cd72]" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            {/* Paste Clipboard */}
-            <button
-              type="button"
-              onClick={onPasteClipboard}
-              title="Paste clipboard into terminal"
-              aria-label="Paste clipboard"
-              className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
-            >
-              <ClipboardPaste className="w-3.5 h-3.5" />
-            </button>
-          </>
-        )}
-
-        {/* Fullscreen */}
-        <button
-          type="button"
-          onClick={onToggleFullscreen}
-          data-testid="fullscreen-btn"
-          title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen console'}
-          aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen console'}
-          className="p-1.5 rounded-md text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#262d38] transition-colors"
-        >
-          {isFullscreen ? (
-            <Minimize2 className="w-3.5 h-3.5" />
-          ) : (
-            <Maximize2 className="w-3.5 h-3.5" />
           )}
-        </button>
+        </div>
 
         <div className="h-4 w-px bg-[#2d3540] mx-0.5 shrink-0" />
 
-        {/* Workspace View Switcher: Terminal | Files | Diffs + Split */}
+        {/* Mobile-friendly Workspace View Switcher: Terminal | Files | Diffs (+ Split on md+) */}
         <div
           role="tablist"
           aria-label="Workspace mode"
@@ -740,7 +752,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 ? 'Switch to full-width Terminal (close Explorer split)'
                 : 'Live Terminal Console'
             }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-6 px-1.5 sm:px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
               !explorerSplit && activeView === 'terminal'
                 ? 'bg-[#0069ff] text-white shadow-sm'
                 : explorerSplit
@@ -749,7 +761,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
             }`}
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden md:inline">Terminal</span>
+            <span className="hidden sm:inline">Terminal</span>
           </button>
           <button
             type="button"
@@ -764,7 +776,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 ? 'Show Files in split pane'
                 : 'Browse and inspect files'
             }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-6 px-1.5 sm:px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
               (explorerSplit ? explorerTab === 'files' : activeView === 'files')
                 ? 'bg-[#0069ff] text-white shadow-sm'
                 : 'text-[#94a3b8] hover:text-[#e2e8f0]'
@@ -786,7 +798,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 ? 'Show Diffs in split pane'
                 : 'Traverse repository diffs and commits'
             }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-6 px-1.5 sm:px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors ${
               (explorerSplit ? explorerTab === 'diffs' : activeView === 'diffs')
                 ? 'bg-[#0069ff] text-white shadow-sm'
                 : 'text-[#94a3b8] hover:text-[#e2e8f0]'
@@ -796,7 +808,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
             <span className="hidden sm:inline">Diffs</span>
           </button>
 
-          <div className="h-3.5 w-px bg-[#2d3540] mx-0.5 shrink-0" />
+          <div className="hidden md:block h-3.5 w-px bg-[#2d3540] mx-0.5 shrink-0" />
 
           <button
             type="button"
@@ -808,7 +820,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                 ? 'Close Terminal + Files/Diffs split pane'
                 : 'Split pane: Terminal side-by-side with Files & Diffs'
             }
-            className={`h-6 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors ${
+            className={`hidden md:inline-flex h-6 px-2 rounded text-[11.5px] font-medium items-center gap-1 transition-colors ${
               explorerSplit
                 ? 'bg-[#0069ff] text-white shadow-sm'
                 : 'text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1e2633]'

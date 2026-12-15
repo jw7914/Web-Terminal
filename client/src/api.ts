@@ -526,4 +526,14 @@ export const api = {
         body: JSON.stringify(input),
       }
     ),
+
+  deleteAdminPasskey: (
+    passkeyId: string
+  ): Promise<{ ok: boolean; remainingPasskeysForUser: number; sandboxStopped: boolean }> =>
+    request<{ ok: boolean; remainingPasskeysForUser: number; sandboxStopped: boolean }>(
+      `/api/admin/passkeys/${encodeURIComponent(passkeyId)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 };
