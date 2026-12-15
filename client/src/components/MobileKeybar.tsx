@@ -235,18 +235,32 @@ export const MobileKeybar: React.FC<MobileKeybarProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          onMouseDown={keepFocus}
-          onClick={() => onSendInput('\n')}
-          data-testid="mkey-newline"
-          title="Newline without submit (LF)"
-          aria-label="Insert newline without submit"
-          className="h-8 px-2.5 ml-auto inline-flex items-center gap-1 rounded-md bg-[#1b2028] hover:bg-[#262d38] active:bg-[#0069ff] border border-[#2d3540] font-mono text-[11px] font-semibold text-[#cbd5e1] active:text-white shrink-0 transition-colors"
-        >
-          <CornerDownLeft className="w-3.5 h-3.5 text-[#3b9eff]" />
-          <span className="hidden xs:inline sm:inline">LF</span>
-        </button>
+        <div className="flex items-center gap-1 ml-auto shrink-0">
+          <button
+            type="button"
+            onMouseDown={keepFocus}
+            onClick={() => onSendInput('\r')}
+            data-testid="mkey-enter"
+            title="Enter / Submit (CR)"
+            aria-label="Enter"
+            className="h-8 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#0069ff]/20 hover:bg-[#0069ff]/30 active:bg-[#0069ff] border border-[#0080ff]/45 font-mono text-[11px] font-semibold text-[#bfdbfe] active:text-white shrink-0 transition-colors"
+          >
+            <CornerDownLeft className="w-3.5 h-3.5" />
+            <span>Enter</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={keepFocus}
+            onClick={() => onSendInput('\n')}
+            data-testid="mkey-newline"
+            title="Newline without submit (LF)"
+            aria-label="Insert newline without submit"
+            className="h-8 px-2 inline-flex items-center justify-center rounded-md bg-[#1b2028] hover:bg-[#262d38] active:bg-[#0069ff] border border-[#2d3540] font-mono text-[11px] font-semibold text-[#cbd5e1] active:text-white shrink-0 transition-colors"
+          >
+            LF
+          </button>
+        </div>
       </div>
 
       {/* Row 2: agy Quick Keys, Controls & Slash Commands + Collapse */}

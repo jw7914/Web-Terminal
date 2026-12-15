@@ -1755,9 +1755,9 @@ export const App: React.FC = () => {
             onEqualizePanes={handleEqualizePanes}
             onToggleZoomPane={() => handleToggleZoomPane()}
             onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
-            onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
+            onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq, { focus: false })}
             onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
-            onScrollToBottom={() => getActivePaneHandle()?.scrollToBottom()}
+            onScrollToBottom={() => getActivePaneHandle()?.scrollToBottom({ focus: false })}
             mobileKeybarOpen={mobileKeybarOpen}
             onToggleMobileKeybar={handleToggleMobileKeybar}
             onCopySelection={async () =>
@@ -1903,7 +1903,7 @@ export const App: React.FC = () => {
                   </div>
                   <MobileKeybar
                     open={mobileKeybarOpen}
-                    onSendInput={(seq) => getActivePaneHandle()?.sendInput(seq)}
+                    onSendInput={(seq) => getActivePaneHandle()?.sendInput(seq, { focus: false })}
                     onToggleOpen={handleToggleMobileKeybar}
                   />
                 </div>

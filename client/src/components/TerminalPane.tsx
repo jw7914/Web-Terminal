@@ -40,9 +40,9 @@ const TERMINAL_FONT_FAMILY =
   '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
 export interface TerminalPaneHandle {
-  sendInput: (data: string) => void;
+  sendInput: (data: string, options?: { focus?: boolean }) => void;
   clearTerminal: () => void;
-  scrollToBottom: () => void;
+  scrollToBottom: (options?: { focus?: boolean }) => void;
   focus: () => void;
   fit: () => void;
   openSearch: () => void;
@@ -150,7 +150,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       }
     }, []);
 
-    const handleScrollToBottom = useCallback(() => {
+    const handleScrollToBottom = useCallback((shouldFocus = false) => {
       const term = termRef.current;
       if (!term) return;
       term.scrollToBottom();
@@ -160,7 +160,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       }
       isScrolledUpRef.current = false;
       setIsScrolledUp(false);
-      term.focus();
+      if (shouldFocus) {
+        term.focus();
+      }
     }, []);
 
     // Search UI state
@@ -649,9 +651,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     useImperativeHandle(
       ref,
       () => ({
-        sendInput: (data: string) => {
+        sendInput: (data: string, options?: { focus?: boolean }) => {
           sendWsJson({ type: 'input', data });
-          termRef.current?.focus();
+          if (options?.focus !== false) {
+            termRef.current?.focus();
+          }
         },
         clearTerminal: () => {
           termRef.current?.clear();
@@ -660,8 +664,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           setIsScrolledUp(false);
           termRef.current?.focus();
         },
-        scrollToBottom: () => {
-          handleScrollToBottom();
+        scrollToBottom: (options?: { focus?: boolean }) => {
+          handleScrollToBottom(Boolean(options?.focus));
         },
         focus: () => {
           termRef.current?.focus();
@@ -979,11 +983,14 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             aria-label="Jump to bottom of terminal"
             title="Jump to bottom"
             onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
             onTouchStart={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              handleScrollToBottom();
+              handleScrollToBottom(false);
             }}
             className="absolute bottom-3 right-3 z-20 min-h-[36px] px-3 py-1.5 rounded-full bg-[#1b2028]/95 hover:bg-[#262d38] active:bg-[#0069ff] border border-[#3b9eff]/50 text-[#f1f5f9] text-[12px] font-semibold shadow-lg shadow-black/50 backdrop-blur-sm inline-flex items-center gap-1.5 touch-manipulation select-none transition-colors"
           >
