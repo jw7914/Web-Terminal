@@ -18,14 +18,27 @@ export interface MobileKeybarProps {
 const REPEAT_DELAY_MS = 380;
 const REPEAT_INTERVAL_MS = 85;
 
-const AGY_CONTROL_KEYS = [
+const AGY_CONTROL_KEYS: ReadonlyArray<{
+  id: string;
+  label: string;
+  seq: string;
+  title: string;
+  testId?: string;
+}> = [
   { id: 'agy-swarm', label: 'Alt+S', seq: '\x1bs', title: 'Swarm Board (Alt+S)' },
+  {
+    id: 'ctrl-k',
+    label: '^K',
+    seq: '\x0b',
+    title: 'Quick actions / confirm (Ctrl+K)',
+    testId: 'mobile-key-ctrl-k',
+  },
   { id: 'ctrl-o', label: '^O', seq: '\x0f', title: 'Toggle output details (Ctrl+O)' },
   { id: 'ctrl-r', label: '^R', seq: '\x12', title: 'History search (Ctrl+R)' },
   { id: 'ctrl-l', label: '^L', seq: '\x0c', title: 'Redraw / clear (Ctrl+L)' },
   { id: 'ctrl-d', label: '^D', seq: '\x04', title: 'EOF / exit (Ctrl+D)' },
   { id: 'ctrl-z', label: '^Z', seq: '\x1a', title: 'Suspend (Ctrl+Z)' },
-] as const;
+];
 
 const AGY_SLASH_COMMANDS = [
   { id: 'cmd-swarm', label: '/swarm', seq: '/swarm ', title: 'Insert /swarm command' },
@@ -252,7 +265,7 @@ export const MobileKeybar: React.FC<MobileKeybarProps> = ({
               type="button"
               onMouseDown={keepFocus}
               onClick={() => onSendInput(item.seq)}
-              data-testid={`mkey-${item.id}`}
+              data-testid={item.testId ?? `mkey-${item.id}`}
               title={item.title}
               className="h-7 px-2 rounded-md bg-[#1b2028] hover:bg-[#262d38] active:bg-[#0069ff] border border-[#2d3540] font-mono text-[11px] font-semibold text-[#cbd5e1] active:text-white shrink-0 transition-colors"
             >
