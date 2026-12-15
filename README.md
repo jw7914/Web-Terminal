@@ -6,18 +6,20 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 
 - **Real Interactive Shells (`node-pty`)** — Full Linux PTY sessions over WebSockets with automatic terminal resize, 30-second keepalive heartbeats, and clean reconnect handling.
 - **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar (`Alt+B` or `Ctrl+Shift+B`) showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
-- **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
+- **Decluttered Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, drag-to-reorder session tabs, compact latency status pill, **Layouts** menu, a unified **More (`⋯`)** tools menu (Search, Paste, Copy, Jump to Bottom, Clear, Fullscreen, and tappable 3×2 Control Keys), and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
 - **Quick Service Switcher (Flame UI)** — Optional collapsible **Services** card in the left telemetry sidebar wired to a Flame UI instance (`FLAME_API_URL`), showing pinned homelab services with live online/degraded/offline health dots, latency tooltips, `Current` host badge, automatic background refresh, and a direct link to the Flame dashboard.
 - **Tmux-Style Multi-Pane Terminal Splits & Drag-and-Drop** — Arbitrarily nest horizontal and vertical terminal splits (up to **8 live panes**), apply 6 one-click layout presets (`Single`, `2 Columns`, `2 Rows`, `3 Columns`, `Main + Stack`, `2×2 Grid`), drag any session tab, sidebar item, or pane header onto any pane's **Left / Right / Top / Bottom / Center** drop zone, resize any divider (`15%–85%`, double-click to reset `50/50`), equalize splits proportionally, zoom/unzoom any pane non-destructively, persist layouts in `localStorage`, and drive everything with keyboard shortcuts (`Alt+Shift+D/S/Z/E`, `Alt+Arrow*`).
-- **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, syntax-highlighted inline code editing with pre-save format verification, syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS), pre-save diff preview, and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
+- **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, syntax-highlighted inline code editing with pre-save format verification, syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS), pre-save diff preview, and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, **native HTML5 audio & video media playback** (HTTP `206 Partial Content` Range streaming, `0.5×–2×` playback speed, one-click download), and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
 - **Resizable Terminal + Files/Diffs Split Pane** — Keep a live interactive shell on the left and the Files or Diffs explorer on the right with a draggable divider (`25%–75%`) and instant one-click expand/close.
+- **URL-Stateful Navigation** — Keeps your active workspace state (`?view`, `?split`, `?session`, `?path`, `?file`, `?ref`, `?diff`) synced to the browser URL via `history.replaceState` with `popstate` support so page reloads and bookmarked/shared links restore your exact view, file, or diff while preserving auth/invite parameters.
+- **Mobile-Friendly Controls** — Compact responsive top bar, touch-friendly **More (`⋯`)** tools menu with a tappable 3×2 Control Keys pad (`^C`, `^D`, `^Z`, `^L`, `Esc`, `Tab`), and a floating **Bottom** jump-to-bottom button whenever you scroll up in terminal history.
 - **MongoDB Session Persistence** — Persists terminal sessions (names, working directories, scrollback history, tab order, and exited status) to MongoDB so sessions automatically restore across server restarts, with graceful in-memory fallback when MongoDB is unavailable.
 - **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads, reconnects, and server restarts.
 - **Terminal Themes & Font Sizing** — Customize color themes and adjust font size directly in the UI.
 - **In-Terminal Search** — Search live scrollback output inside any terminal pane (`Ctrl+Shift+F`).
 - **Transcript `.txt` Export** — Download ANSI-stripped plain-text transcripts of any session.
-- **Passkey Authentication & Multi-User Accounts (WebAuthn / FIDO2)** — Mandatory passkey sign-in enabled by default with signed `HttpOnly` session cookies (`wt_session`), role-based multi-user accounts (`admin` vs. Docker-sandboxed `member`), shareable friend invite links & codes, multi-device passkey management, and CLI lockout recovery.
-- **Isolated Docker OS Sandbox for Members** — Non-admin `member` accounts run inside hardened, resource-limited Docker containers (`--cap-drop=ALL`, `no-new-privileges`, memory/CPU/PID limits) with private MongoDB-backed sessions, a workspace-jailed Files explorer, and zero access to host telemetry, Flame services, or host-side `git`/`jj` execution.
+- **Passkey Authentication & Unified Users & Passkeys Modal (WebAuthn / FIDO2)** — Mandatory passkey sign-in enabled by default with signed `HttpOnly` session cookies (`wt_session`), a unified single-pane **Users & Passkeys** modal, role-based multi-user accounts (`admin` vs. Docker-sandboxed `member`), direct passkey-to-sandbox registration, shareable friend invite links & codes, and CLI lockout recovery.
+- **Isolated Docker OS Sandbox for Members** — Non-admin `member` accounts run inside hardened, resource-limited Docker containers (`--cap-drop=ALL`, `no-new-privileges`, memory/CPU/PID limits) with optional `:ro` host CA certificates (`SANDBOX_CA_CERT_FILE`) and `:ro` `agy` binary sharing (`SANDBOX_AGY_BIN`), private MongoDB-backed sessions, a workspace-jailed Files explorer, automatic container shutdown on passkey revocation/reset/reconciliation, and zero access to host telemetry, Flame services, or host-side `git`/`jj` execution.
 - **Optional Automation Token Auth** — Also supports a shared bearer or query token (`TERMINAL_GUI_TOKEN`) for scripts and automated tooling.
 
 ## Screenshots & Usage Guide
@@ -67,13 +69,19 @@ Opening any `.md`, `.mdx`, or `.markdown` file renders a clean dark-mode **Previ
 
 ![Formatted Markdown Preview inside the Files Explorer](./docs/screenshots/markdown-preview.png)
 
-### 7. Live Log Tail (`tail -f`) Viewer
+### 7. Native Audio & Video Media Player
+
+Opening `.mp4`, `.m4v`, `.webm`, `.mov`, `.ogv`, `.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac`, `.aac`, or `.opus` files streams them directly via HTTP `206 Partial Content` Range requests inside a native HTML5 player. View resolution and duration metadata, adjust playback speed (`0.5×`–`2×`), scrub smoothly across the timeline, copy the file path, or click **Download** (`?download=1`).
+
+![Native HTML5 video player streaming WebM with playback speed and download controls](./docs/screenshots/media-preview.png)
+
+### 8. Live Log Tail (`tail -f`) Viewer
 
 Opening `.log` files (or clicking **Tail** on any text file) activates incremental live streaming with automatic file-rotation detection. Severity levels (`ERROR`, `WARN`, `INFO`, `DEBUG`) are color-highlighted automatically, alongside live regex/text line filtering, **Pause / Resume**, **Auto-scroll**, line wrap, clear, and copy controls.
 
 ![Live Log Tail viewer with severity highlighting and filter bar](./docs/screenshots/log-tail-viewer.png)
 
-### 8. Diffs Traversal (`git` & `jj`)
+### 9. Diffs Traversal (`git` & `jj`)
 
 Switch to **Diffs** to review uncommitted working-tree edits or browse recent commits from the revision dropdown (`git` and Jujutsu `jj` repositories are auto-detected). Toggle between **Unified** and **Split** diff layouts, filter changed files, copy raw patches, or jump straight to **View Full File**. Navigate diffs quickly from the keyboard:
 
@@ -83,17 +91,51 @@ Switch to **Diffs** to review uncommitted working-tree edits or browse recent co
 
 ![Diffs Explorer traversing commit hunks with unified diff view](./docs/screenshots/diffs-traversal.png)
 
-### 9. Interactive Git / `jj` Staging, Hunks & Commits
+### 10. Interactive Git / `jj` Staging, Hunks & Commits
 
 In **Working Tree** mode, manage your repository without leaving the Diffs view: switch or create branches/bookmarks from the top bar, run **Pull** or **Push**, filter diffs by `All | Staged | Unstaged`, **Stage / Unstage / Discard** individual files or individual diff hunks (`Stage Hunk` / `Discard`), and write commit messages directly in the collapsible **Commit Changes** composer (`Ctrl+Enter` / `Cmd+Enter`).
 
 ![Interactive Git actions with branch switcher, commit composer, and hunk staging](./docs/screenshots/interactive-git-actions.png)
 
-### 10. Terminal + Files/Diffs Split Pane
+### 11. Terminal + Files/Diffs Split Pane
 
 Click **Split** in the top-right workspace switcher (or inside the explorer header) to keep a live terminal on the left while browsing files or inspecting diffs on the right. Drag the center divider to resize the split (`25%–75%`, persisted across reloads), double-click the divider to reset to `50/50`, or use the expand/close controls to return to a full-width view.
 
 ![Side-by-side Split Pane with live Terminal and Diffs Explorer](./docs/screenshots/split-terminal-explorer.png)
+
+### 12. Unified Users & Passkeys Management
+
+Admins manage all accounts, sandboxes, passkeys, and invites from the single-pane **Users & Passkeys** modal in the sidebar footer. Inspect Docker sandbox readiness and live per-user container status (`Restart`, `Disable`, `Delete`), revoke or reassign passkeys (`Move to Sandboxed User`), directly register a passkey on the current device as either a **New Sandboxed OS User** or **My Admin Account**, and generate single-use **Invite Links & Codes** for friends or additional devices.
+
+![Unified Users and Passkeys modal showing Docker sandbox, accounts, and registration](./docs/screenshots/users-passkeys-modal.png)
+
+### 13. Sandboxed Member Workspace
+
+When a `member` user signs in, their sidebar displays a focused **Sandboxed Container** card (`@username`, live status badge, `/workspace` root) and a personal **Passkeys** button—with zero host telemetry, zero Flame services, and strict workspace path jailing. Their terminal sessions run directly inside their isolated Docker container.
+
+![Sandboxed member view showing isolated container sidebar and workspace terminal](./docs/screenshots/sandboxed-member-view.png)
+
+### 14. Mobile Experience & Quick Control Keys
+
+On phones and narrow viewports, the decluttered top bar keeps session switching and workspace tabs compact while tucking terminal tools into the **More (`⋯`)** dropdown—complete with Search, Paste, Copy, Jump to Bottom, Clear, and a tappable 3×2 **Control Keys** pad (`^C`, `^D`, `^Z`, `^L`, `Esc`, `Tab`). Scrolling up through output reveals a floating **Bottom** pill to snap straight back to the live prompt.
+
+<img src="./docs/screenshots/mobile-view.png" alt="Mobile terminal view with More tools menu, Control Keys, and floating Bottom button" width="390" />
+
+### URL-Stateful Navigation
+
+Web-Terminal keeps active workspace state synchronized with the URL query string (via `history.replaceState` with `popstate` support) so reloads, browser back/forward navigation, and shared deep links reopen your exact context:
+
+| Parameter | Values | Purpose |
+| --- | --- | --- |
+| `view` | `terminal` *(default, omitted)*, `files`, `diffs` | Active workspace mode |
+| `split` | `1` | Keeps Terminal + Files/Diffs Split Pane active |
+| `session` | `<sessionId>` | Active terminal session ID |
+| `path` | `<directory>` | Active Files/Diffs directory path (clamped to `/workspace` for members) |
+| `file` | `<path>` | Selected file in Files Explorer or active changed file in Diffs |
+| `ref` | `<commit>` | Selected commit revision in Diffs mode |
+| `diff` | `split` *(omitted for `unified`)* | Side-by-side vs. unified diff layout |
+
+Auth and invite query parameters (`?token=`, `?invite=`) and URL hashes are preserved untouched, and workspace parameters are cleared automatically on sign-out.
 
 ## Quick Start — Docker Compose
 
@@ -230,18 +272,23 @@ Web-Terminal supports multiple passkey-authenticated user accounts with strict r
 
 ### Roles & Isolation
 
-- **`admin`** — Full host interactive shell access, live host telemetry sidebar, Flame Quick Service Switcher, unrestricted Files & Diffs Explorer (including host `git`/`jj` actions), and the **Users** management modal.
+- **`admin`** — Full host interactive shell access, live host telemetry sidebar, Flame Quick Service Switcher, unrestricted Files & Diffs Explorer (including host `git`/`jj` actions), and the unified **Users & Passkeys** modal.
 - **`member`** — Runs inside an isolated per-user Docker container (`--cap-drop=ALL`, `no-new-privileges:true`, CPU/RAM/PID limits) mounted exclusively to their private workspace directory (`<SANDBOX_WORKSPACES_DIR>/<username>` -> `/workspace`). Members get private session lists/WebSockets, a workspace-jailed Files explorer (symlink escapes blocked), and **zero** access to host telemetry, Flame services, `/api/admin/*`, or host-side `git`/`jj` execution (members use `git` inside their container terminal). If Docker is unavailable, member session creation fails closed with `503`.
 - **Sandboxed `agy` Sharing (`SANDBOX_AGY_BIN`)** — When `agy` is installed on the host (auto-detected from `~/.local/bin/agy` or `/usr/local/bin/agy`, or set explicitly via `SANDBOX_AGY_BIN`; set `false`/`none` to disable), Web-Terminal bind-mounts **only the single `agy` binary read-only** at `/usr/local/bin/agy:ro` inside each member container. Host `~/.gemini`, `~/.config`, and credentials are **never** mounted (`HOME=/workspace`), so `agy` and any commands it runs remain strictly confined to that friend's `/workspace` inside the container.
+- **Host Root CA Bundle (`SANDBOX_CA_CERT_FILE`)** — Auto-detects the host's trusted root CA bundle (`/etc/ssl/certs/ca-certificates.crt` or `/etc/pki/tls/certs/ca-bundle.crt`, overrideable via `SANDBOX_CA_CERT_FILE`, `false`/`none` to disable) and mounts it read-only inside member sandboxes (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`) so TLS tools like `curl`, `git`, `node`, `python`, and `agy` work reliably out of the box.
+- **Automatic Sandbox Container Lifecycle & Cleanup** — Whenever a member's last passkey is revoked, an account is disabled/deleted, a role is changed, `npm run auth:reset` is executed, or the server reconciles orphaned `wt-sandbox-*` containers at startup, Web-Terminal automatically terminates active PTY sessions and stops/removes the corresponding Docker container cleanly while preserving workspace files unless deleted.
 
-### Inviting Friends (Invite Links & Codes)
+### Unified Users & Passkeys Modal (Direct Registration & Invites)
 
-Admins can open the **Users** modal from the sidebar footer to create a new user invite (`member` or `admin`). Each invite provides **both**:
+Admins can open the unified **Users & Passkeys** modal from the sidebar footer to manage accounts, sandboxes, passkeys, and invites in one place:
 
-- **Shareable Invite Link** — `https://terminal.example.com/invite/XXXX-XXXX-XXXX-XXXX` (or `/?invite=XXXX-XXXX-XXXX-XXXX`), which automatically previews the target account & role and pre-fills the registration form when opened.
-- **Manual Invite Code** — `XXXX-XXXX-XXXX-XXXX`, which can be entered manually on the sign-in screen under **Have an invite code? Register this device**.
+- **Direct Passkey-to-Sandbox Registration**: Under **Register Passkey (This Device)**, choose **New Sandboxed OS User** to create a brand-new Docker-sandboxed member account with a passkey on the spot (staying signed in as Admin), or choose **My Admin Account** to enroll another admin passkey.
+- **Move Passkey to Sandboxed User**: Click **Move to Sandboxed User** next to any non-primary admin passkey to spin it off into its own isolated `member` account without needing the CLI.
+- **Shareable Invite Links & Codes**: Create a friend invite (`member` or `admin`) or a personal device invite. Each invite provides **both**:
+  - **Shareable Invite Link** — `https://terminal.example.com/invite/XXXX-XXXX-XXXX-XXXX` (or `/?invite=XXXX-XXXX-XXXX-XXXX`), which automatically previews the target account & role and pre-fills the registration form when opened.
+  - **Manual Invite Code** — `XXXX-XXXX-XXXX-XXXX`, which can be entered manually on the sign-in screen under **Have an invite code? Register this device**.
 
-Admins can also disable/enable accounts, change roles (immediately terminating active sessions on disable or role change), restart a member's sandbox container, or revoke pending invites from the **Users** modal.
+Admins can also disable/enable accounts, change roles, restart a member's sandbox container, revoke any user's passkeys, or revoke pending invites from the same modal.
 
 ### Migrating an Existing Passkey to a New User
 
@@ -347,6 +394,7 @@ To keep a host-level installation running automatically in the background across
 | `SANDBOX_CPUS` | `1` | Docker CPU quota (`--cpus`) per member sandbox container |
 | `SANDBOX_PIDS_LIMIT` | `256` | Maximum process/thread limit (`--pids-limit`) per member sandbox container |
 | `SANDBOX_AGY_BIN` | *(auto-detect `~/.local/bin/agy`)* | Host `agy` binary bind-mounted read-only at `/usr/local/bin/agy:ro` inside member sandboxes (`false`/`none` to disable; host `~/.gemini` is never mounted) |
+| `SANDBOX_CA_CERT_FILE` | *(auto-detect system CA bundle)* | Host root CA bundle (e.g. `/etc/ssl/certs/ca-certificates.crt`) bind-mounted read-only into member sandboxes for outbound TLS (`false`/`none` to disable) |
 | `SHELL` | System `$SHELL` (fallback `/bin/bash`, `/bin/sh`) | Default shell executable spawned for new PTY sessions |
 
 ## Security Note
@@ -370,8 +418,10 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 - `POST /api/auth/invite` — Generate a 15-minute single-use device invite code & link for your account (protected)
 - `GET /api/admin/users` — List all users, passkey counts, sandbox container status, and active invites (admin only)
 - `POST /api/admin/invites` & `DELETE /api/admin/invites/:id` — Create or revoke single-use user invite codes & shareable invite links (admin only)
-- `PATCH /api/admin/users/:id` & `DELETE /api/admin/users/:id` — Update a user's role or disabled state (immediately terminates live sessions on disable or role change) or delete a user account (admin only)
+- `PATCH /api/admin/users/:id` & `DELETE /api/admin/users/:id` — Update a user's role or disabled state (immediately terminates live sessions & stops sandbox on disable or role change) or delete a user account (admin only)
 - `POST /api/admin/users/:id/sandbox/restart` — Restart a member's isolated Docker sandbox container (admin only)
+- `POST /api/admin/passkeys/:id/assign` — Reassign an existing passkey to a new or existing sandboxed user account (admin only)
+- `DELETE /api/admin/passkeys/:id` — Revoke any user's passkey, automatically terminating sessions and stopping the member sandbox if no passkeys remain (admin only)
 - `GET /api/system` — Host OS, IP addresses, CPU, memory, disk, and load metrics (protected)
 - `GET /api/services` — Discover homelab services & live health status from Flame UI when `FLAME_API_URL` is configured (`?refresh=1` to bypass cache) (protected)
 - `GET /api/sessions` — List active and exited PTY sessions (protected)
@@ -386,7 +436,7 @@ Web-Terminal provides **direct interactive shell access** to the host (when run 
 - `POST /api/files/lint` — Verify file format allowlist and run syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS) on candidate content (protected)
 - `PUT /api/files/write` — Validate format & syntax (returns `400` on disallowed format, `422` on lint failure unless `skipLint: true`), then atomically save with optional `expectedMtimeMs` optimistic-concurrency (`409`) check (protected)
 - `POST /api/files/preview-diff` — Compute structured unified diff preview for unsaved edits before saving (protected)
-- `GET /api/files/raw` — Stream image/SVG previews with `nosniff` and strict SVG `Content-Security-Policy` sandboxing (`?path=...`) (protected)
+- `GET /api/files/raw` — Stream image/SVG previews (with `nosniff` and strict SVG `Content-Security-Policy` sandboxing) and audio/video files with HTTP `206 Partial Content` Range seeking (`?path=...&download=1` for attachment download) (protected)
 - `GET /api/files/tail` — Incremental `tail -f` log reader with byte offset tracking and rotation/truncation reset (`?path=...&offset=...&lines=...`) (protected)
 - `GET /api/diffs/summary` — Detect `git`/`jj` repository, list recent commits, and summarize changed files for working tree or a revision (`?path=...&ref=...&limit=...`) (protected)
 - `GET /api/diffs/file` — Fetch parsed diff hunks and raw unified diff for a repo-relative file (`?path=...&file=...&ref=...&context=3&scope=all|staged|unstaged`) (protected)
