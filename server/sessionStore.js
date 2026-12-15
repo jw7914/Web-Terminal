@@ -52,6 +52,7 @@ export class MongoSessionStore {
       await db.command({ ping: 1 });
       const collection = db.collection(this.collectionName);
       await collection.createIndex({ order: 1, createdAt: 1 });
+      await collection.createIndex({ ownerId: 1, order: 1, createdAt: 1 });
 
       this.client = client;
       this.db = db;
@@ -82,6 +83,8 @@ export class MongoSessionStore {
       .toArray();
     return docs.map((doc) => ({
       id: String(doc._id),
+      ownerId: typeof doc.ownerId === 'string' && doc.ownerId ? doc.ownerId : 'admin',
+      sandboxUser: typeof doc.sandboxUser === 'string' && doc.sandboxUser ? doc.sandboxUser : null,
       name: doc.name,
       shell: doc.shell,
       cwd: doc.cwd,
@@ -102,6 +105,8 @@ export class MongoSessionStore {
   async saveSession(doc) {
     if (!this.connected || !this.collection || !doc?.id) return;
     const payload = {
+      ownerId: doc.ownerId || 'admin',
+      sandboxUser: doc.sandboxUser ?? null,
       name: doc.name,
       shell: doc.shell,
       cwd: doc.cwd,
@@ -150,6 +155,11 @@ export class MongoSessionStore {
   async deleteSession(id) {
     if (!this.connected || !this.collection || !id) return;
     await this.collection.deleteOne({ _id: id });
+  }
+
+  async deleteByOwner(ownerId) {
+    if (!this.connected || !this.collection || !ownerId) return;
+    await this.collection.deleteMany({ ownerId });
   }
 
   async close() {

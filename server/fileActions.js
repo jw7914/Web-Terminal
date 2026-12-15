@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { lintFileContent } from './fileLinter.js';
-import { parseUnifiedDiff, resolveUserPath } from './filesService.js';
+import { parseUnifiedDiff, resolveJailedPath } from './filesService.js';
 
 const execFile = promisify(execFileCb);
 
@@ -281,9 +281,9 @@ function buildUnifiedDiffFallback(oldText, newText, oldLabel, newLabel, contextL
 export async function writeFileAtomic(
   requestedPath,
   content,
-  { expectedMtimeMs, skipLint = false } = {}
+  { expectedMtimeMs, skipLint = false, rootJail = null } = {}
 ) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: false });
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false });
 
   if (typeof content !== 'string') {
     throw createHttpError(400, 'File content must be a string');
@@ -389,8 +389,8 @@ export async function writeFileAtomic(
   };
 }
 
-export async function previewUnsavedDiff(requestedPath, newContent) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: false });
+export async function previewUnsavedDiff(requestedPath, newContent, { rootJail = null } = {}) {
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false });
 
   if (typeof newContent !== 'string') {
     throw createHttpError(400, 'New content must be a string');
@@ -488,9 +488,9 @@ export async function previewUnsavedDiff(requestedPath, newContent) {
 
 export async function getRawPreviewFile(
   requestedPath,
-  { maxBytes = DEFAULT_RAW_PREVIEW_MAX_BYTES } = {}
+  { maxBytes = DEFAULT_RAW_PREVIEW_MAX_BYTES, rootJail = null } = {}
 ) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: false });
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false });
   const ext = path.extname(resolved).toLowerCase();
   const mimeType = IMAGE_MIME_MAP.get(ext);
   if (!mimeType) {
@@ -579,9 +579,9 @@ function trimToLastLines(text, maxLines) {
 
 export async function tailFile(
   requestedPath,
-  { offset = null, maxBytes = DEFAULT_TAIL_MAX_BYTES, lines = DEFAULT_TAIL_LINES } = {}
+  { offset = null, maxBytes = DEFAULT_TAIL_MAX_BYTES, lines = DEFAULT_TAIL_LINES, rootJail = null } = {}
 ) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: false });
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false });
 
   const effectiveMaxBytes = Math.max(
     1,

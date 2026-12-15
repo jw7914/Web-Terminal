@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { resolveRepoFile, resolveUserPath, validateRef } from './filesService.js';
+import { resolveJailedPath, resolveRepoFile, validateRef } from './filesService.js';
 
 const execFile = promisify(execFileCb);
 
@@ -191,9 +191,30 @@ function buildCapabilities(vcs) {
   return { ...EMPTY_CAPABILITIES };
 }
 
-async function detectVcsContext(startDir) {
+async function detectVcsContext(startDir, { rootJail = null } = {}) {
   let current = path.resolve(startDir);
+  let stopDir = null;
+  if (rootJail) {
+    try {
+      stopDir = await fs.realpath(path.resolve(rootJail));
+    } catch {
+      stopDir = path.resolve(rootJail);
+    }
+  }
   while (true) {
+    if (stopDir) {
+      const rel = path.relative(stopDir, current);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        return {
+          repoRoot: null,
+          vcs: null,
+          hasGit: false,
+          hasJj: false,
+          isColocated: false,
+          capabilities: { ...EMPTY_CAPABILITIES },
+        };
+      }
+    }
     const [hasGit, hasJj] = await Promise.all([
       existsPath(path.join(current, '.git')),
       existsPath(path.join(current, '.jj')),
@@ -219,6 +240,17 @@ async function detectVcsContext(startDir) {
       };
     }
 
+    if (stopDir && current === stopDir) {
+      return {
+        repoRoot: null,
+        vcs: null,
+        hasGit: false,
+        hasJj: false,
+        isColocated: false,
+        capabilities: { ...EMPTY_CAPABILITIES },
+      };
+    }
+
     const parent = path.dirname(current);
     if (parent === current) {
       return {
@@ -234,8 +266,8 @@ async function detectVcsContext(startDir) {
   }
 }
 
-async function resolveVcsContext(requestedPath, { requireRepo = true } = {}) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: true });
+async function resolveVcsContext(requestedPath, { requireRepo = true, rootJail = null } = {}) {
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: true });
   let st;
   try {
     st = await fs.stat(resolved);
@@ -243,7 +275,7 @@ async function resolveVcsContext(requestedPath, { requireRepo = true } = {}) {
     throw mapFsError(err, `Path not found: ${resolved}`);
   }
   const startDir = st.isDirectory() ? resolved : path.dirname(resolved);
-  const ctx = await detectVcsContext(startDir);
+  const ctx = await detectVcsContext(startDir, { rootJail });
   if (requireRepo && (!ctx.repoRoot || !ctx.vcs)) {
     throw createHttpError(400, 'Directory is not inside a git or jj repository');
   }
@@ -542,8 +574,8 @@ async function safeRemoveUntrackedFile(repoRoot, absPath) {
   await fs.rm(absPath, { force: true });
 }
 
-export async function getVcsBranches(requestedPath) {
-  const ctx = await resolveVcsContext(requestedPath, { requireRepo: false });
+export async function getVcsBranches(requestedPath, { rootJail = null } = {}) {
+  const ctx = await resolveVcsContext(requestedPath, { requireRepo: false, rootJail });
   if (!ctx.repoRoot || !ctx.vcs) {
     return {
       repoRoot: null,
@@ -659,8 +691,8 @@ export async function getVcsBranches(requestedPath) {
   };
 }
 
-export async function stageFile(requestedPath, file) {
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+export async function stageFile(requestedPath, file, { rootJail = null } = {}) {
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
   const { relPosix } = resolveRepoFile(repoRoot, file);
 
   if (vcs !== 'git') {
@@ -682,8 +714,8 @@ export async function stageFile(requestedPath, file) {
   };
 }
 
-export async function unstageFile(requestedPath, file) {
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+export async function unstageFile(requestedPath, file, { rootJail = null } = {}) {
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
   const { relPosix } = resolveRepoFile(repoRoot, file);
 
   if (vcs !== 'git') {
@@ -710,13 +742,16 @@ export async function unstageFile(requestedPath, file) {
   };
 }
 
-export async function applyHunkPatch(requestedPath, { file, patch, mode = 'stage' } = {}) {
+export async function applyHunkPatch(
+  requestedPath,
+  { file, patch, mode = 'stage', rootJail = null } = {}
+) {
   const allowedModes = new Set(['stage', 'unstage', 'discard']);
   if (!allowedModes.has(mode)) {
     throw createHttpError(400, 'Invalid hunk patch mode: expected "stage", "unstage", or "discard"');
   }
 
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
   const { relPosix } = resolveRepoFile(repoRoot, file);
 
   if ((mode === 'stage' || mode === 'unstage') && vcs !== 'git') {
@@ -745,8 +780,8 @@ export async function applyHunkPatch(requestedPath, { file, patch, mode = 'stage
   };
 }
 
-export async function discardFile(requestedPath, file) {
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+export async function discardFile(requestedPath, file, { rootJail = null } = {}) {
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
   const { absPath, relPosix } = resolveRepoFile(repoRoot, file);
 
   if (vcs === 'git') {
@@ -841,10 +876,13 @@ export async function discardFile(requestedPath, file) {
   };
 }
 
-export async function switchBranch(requestedPath, { name, create = false } = {}) {
+export async function switchBranch(
+  requestedPath,
+  { name, create = false, rootJail = null } = {}
+) {
   const validName = validateBranchName(name);
   const shouldCreate = Boolean(create);
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
 
   if (vcs === 'git') {
     const args = shouldCreate ? ['checkout', '-b', validName] : ['checkout', validName];
@@ -910,9 +948,12 @@ export async function switchBranch(requestedPath, { name, create = false } = {})
   }
 }
 
-export async function commitChanges(requestedPath, { message, stageAll = false } = {}) {
+export async function commitChanges(
+  requestedPath,
+  { message, stageAll = false, rootJail = null } = {}
+) {
   const validMessage = validateCommitMessage(message);
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
 
   if (vcs === 'git') {
     if (stageAll) {
@@ -983,8 +1024,8 @@ export async function commitChanges(requestedPath, { message, stageAll = false }
   };
 }
 
-export async function pullRepo(requestedPath) {
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+export async function pullRepo(requestedPath, { rootJail = null } = {}) {
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
 
   if (vcs === 'git') {
     try {
@@ -1017,8 +1058,8 @@ export async function pullRepo(requestedPath) {
   }
 }
 
-export async function pushRepo(requestedPath, { branch } = {}) {
-  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true });
+export async function pushRepo(requestedPath, { branch, rootJail = null } = {}) {
+  const { repoRoot, vcs } = await resolveVcsContext(requestedPath, { requireRepo: true, rootJail });
   const validBranch = branch !== undefined && branch !== null && String(branch).trim() !== ''
     ? validateBranchName(String(branch))
     : null;

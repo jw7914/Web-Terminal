@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 
-import { AuthManager, resolveDataDir } from './auth.js';
+import { AuthManager, resolveDataDir, resolveRpContext } from './auth.js';
 import {
   getRawPreviewFile,
   previewUnsavedDiff,
@@ -19,8 +19,10 @@ import {
   getFileDiff,
   listDirectory,
   readFileContent,
+  resolveJailedPath,
 } from './filesService.js';
 import { PtyManager } from './ptyManager.js';
+import { SandboxManager } from './sandboxManager.js';
 import {
   DEFAULT_MONGODB_DB,
   DEFAULT_MONGODB_URI,
@@ -87,8 +89,19 @@ export function createTerminalServer(options = {}) {
             collectionName: options.mongoCollection,
           });
 
+  const sandboxManager =
+    options.sandboxManager ??
+    new SandboxManager({
+      workspacesDir:
+        options.workspacesDir ??
+        (process.env.SANDBOX_WORKSPACES_DIR && process.env.SANDBOX_WORKSPACES_DIR.trim()
+          ? path.resolve(process.env.SANDBOX_WORKSPACES_DIR.trim())
+          : path.join(dataDir, 'workspaces')),
+    });
+
   const ptyManager = new PtyManager({
     sessionStore,
+    sandboxManager,
     ...(options.persistDebounceMs !== undefined
       ? { persistDebounceMs: options.persistDebounceMs }
       : {}),
@@ -170,6 +183,11 @@ export function createTerminalServer(options = {}) {
     res.json(authManager.getStatus(req));
   });
 
+  app.get('/api/auth/invite-preview', (req, res) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    res.json(authManager.getInviteInfo(code));
+  });
+
   app.post('/api/auth/register/options', async (req, res, next) => {
     try {
       const result = await authManager.startRegistration(req, res, req.body || {});
@@ -211,47 +229,213 @@ export function createTerminalServer(options = {}) {
     res.json({ ok: true });
   });
 
+  function requireAdmin(req, res, next) {
+    if (req.user?.role !== 'admin') {
+      return res.status(403).json({ error: 'Admin privileges required' });
+    }
+    return next();
+  }
+
+  function getRequestRootJail(req) {
+    if (req.user?.role === 'member') {
+      return sandboxManager.ensureUserWorkspaceDir(req.user.username);
+    }
+    return null;
+  }
+
+  function buildInviteUrl(req, code) {
+    const { origin } = resolveRpContext(req, {
+      rpId: authManager.rpIdOverride,
+      origin: authManager.originOverride,
+    });
+    return `${origin}/invite/${encodeURIComponent(code)}`;
+  }
+
   // --- Auth gate for all remaining /api/* endpoints ---
   app.use('/api', (req, res, next) => {
-    if (!authManager.isAuthenticated(req)) {
+    const ctx = authManager.getAuthContext(req);
+    if (!ctx.authenticated || !ctx.user) {
       return res.status(401).json({ error: 'Authentication required' });
     }
+    req.authContext = ctx;
+    req.user = ctx.user;
     return next();
   });
 
-  // --- Protected passkey management endpoints ---
-  app.get('/api/auth/passkeys', (_req, res) => {
-    res.json({ passkeys: authManager.listPasskeys() });
+  // --- Protected passkey management endpoints (scoped to current user) ---
+  app.get('/api/auth/passkeys', (req, res) => {
+    res.json({ passkeys: authManager.listPasskeys(req.user.id) });
   });
 
   app.delete('/api/auth/passkeys/:id', (req, res, next) => {
     try {
-      authManager.deletePasskey(req.params.id);
+      authManager.deletePasskey(req.params.id, req.user.id);
       res.json({ ok: true });
     } catch (err) {
       next(err);
     }
   });
 
-  app.post('/api/auth/invite', (_req, res) => {
-    res.json(authManager.createInviteCode());
-  });
-
-  // --- Protected system & terminal endpoints ---
-
-  // System telemetry
-  app.get('/api/system', async (_req, res, next) => {
+  app.post('/api/auth/invite', (req, res, next) => {
     try {
-      const info = await getSystemInfo();
-      res.json(info);
+      const result = authManager.createDeviceInvite(req.user.id);
+      res.json({
+        ...result,
+        inviteUrl: buildInviteUrl(req, result.code),
+      });
     } catch (err) {
       next(err);
     }
   });
 
-  // Homelab Quick Service Switcher (Flame UI discovery)
+  // --- Admin-only multi-user & sandbox management endpoints ---
+  app.get('/api/admin/users', requireAdmin, async (_req, res, next) => {
+    try {
+      const rawUsers = authManager.listUsers();
+      const invites = authManager.listPendingInvites();
+      const docker = await sandboxManager.getDockerStatus();
+
+      const users = await Promise.all(
+        rawUsers.map(async (u) => {
+          const isMember = u.role === 'member';
+          const workspaceDir = isMember ? sandboxManager.getUserWorkspaceDir(u.username) : null;
+          const containerStatus = isMember
+            ? await sandboxManager.getContainerStatus(u.username)
+            : null;
+          return {
+            ...u,
+            sessionCount: ptyManager.countUserSessions(u.id),
+            containerStatus,
+            workspaceDir,
+          };
+        })
+      );
+
+      res.json({ users, invites, docker });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/invites', requireAdmin, (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const result = authManager.createUserInvite({
+        createdBy: req.user.id,
+        username: body.username,
+        displayName: body.displayName,
+        role: body.role || 'member',
+        expiresInHours: body.expiresInHours ?? 24,
+      });
+      res.status(201).json({
+        ...result,
+        inviteUrl: buildInviteUrl(req, result.code),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/invites/:id', requireAdmin, (req, res, next) => {
+    try {
+      authManager.revokeInvite(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/users/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const before = authManager.getUserById(req.params.id);
+      const updated = authManager.updateUser(req.params.id, {
+        ...(body.displayName !== undefined ? { displayName: body.displayName } : {}),
+        ...(body.role !== undefined ? { role: body.role } : {}),
+        ...(body.disabled !== undefined ? { disabled: Boolean(body.disabled) } : {}),
+      });
+      const roleChanged = Boolean(before && before.role !== updated.role);
+      if (updated.disabled || roleChanged) {
+        ptyManager.terminateUserSessions(updated.id);
+        if ((updated.disabled && updated.role === 'member') || before?.role === 'member') {
+          await sandboxManager.stopUserContainer(updated.username).catch(() => {});
+        }
+      }
+      res.json({ user: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/users/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const { deletedUser } = authManager.deleteUser(req.params.id);
+      ptyManager.terminateUserSessions(deletedUser.id);
+      if (deletedUser.role === 'member') {
+        await sandboxManager.removeUserContainer(deletedUser.username).catch(() => {});
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/users/:id/sandbox/restart', requireAdmin, async (req, res, next) => {
+    try {
+      const target = authManager.getUserById(req.params.id);
+      if (!target) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      if (target.role !== 'member') {
+        return res.status(400).json({ error: 'Only member accounts use sandbox containers' });
+      }
+      const result = await sandboxManager.restartUserContainer(target.username);
+      res.json({ ok: true, status: result.status });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Protected system & terminal endpoints ---
+
+  // System telemetry (admins see host telemetry; members see sanitized sandbox info only)
+  app.get('/api/system', async (req, res, next) => {
+    try {
+      if (req.user.role === 'member') {
+        const workspaceDir = sandboxManager.ensureUserWorkspaceDir(req.user.username);
+        const [dockerStatus, containerStatus] = await Promise.all([
+          sandboxManager.getDockerStatus(),
+          sandboxManager.getContainerStatus(req.user.username),
+        ]);
+        return res.json({
+          mode: 'sandbox',
+          hostname: `${req.user.username}-sandbox`,
+          user: req.user.username,
+          cwd: workspaceDir,
+          workspaceRoot: workspaceDir,
+          containerStatus,
+          dockerAvailable: dockerStatus.available,
+        });
+      }
+      const info = await getSystemInfo();
+      res.json({ mode: 'host', ...info });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Homelab Quick Service Switcher (Flame UI discovery — admin only)
   app.get('/api/services', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.json({
+          enabled: false,
+          reachable: false,
+          dashboardUrl: null,
+          fetchedAt: null,
+          apps: [],
+        });
+      }
       const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const result = await flameServicesClient.getServices({ refresh });
       res.json(result);
@@ -260,15 +444,55 @@ export function createTerminalServer(options = {}) {
     }
   });
 
-  // Sessions CRUD
-  app.get('/api/sessions', (_req, res) => {
-    res.json({ sessions: ptyManager.listSessions() });
+  // Sessions CRUD (strictly scoped to req.user.id)
+  app.get('/api/sessions', (req, res) => {
+    res.json({ sessions: ptyManager.listSessions(req.user.id) });
   });
 
-  app.post('/api/sessions', (req, res, next) => {
+  app.post('/api/sessions', async (req, res, next) => {
     try {
       const { name, cwd, shell, cols, rows, tmuxSession } = req.body || {};
-      const session = ptyManager.createSession({ name, cwd, shell, cols, rows, tmuxSession });
+
+      if (req.user.role === 'member') {
+        if (tmuxSession !== undefined && tmuxSession !== null && String(tmuxSession).trim() !== '') {
+          return res
+            .status(403)
+            .json({ error: 'Host tmux sessions are not permitted in sandbox mode' });
+        }
+        if (shell !== undefined && shell !== null && String(shell).trim() !== '') {
+          return res
+            .status(403)
+            .json({ error: 'Custom host shells are not permitted in sandbox mode' });
+        }
+        // Fail closed (503) if Docker sandbox is unavailable
+        await sandboxManager.ensureUserContainer(req.user.username);
+        const workspaceDir = sandboxManager.ensureUserWorkspaceDir(req.user.username);
+        const execSpec = sandboxManager.buildPtyExecSpec(req.user.username, {
+          cwd: cwd || '/workspace',
+          cols,
+          rows,
+        });
+        const session = ptyManager.createSession({
+          name,
+          cwd: workspaceDir,
+          cols,
+          rows,
+          ownerId: req.user.id,
+          sandboxUser: req.user.username,
+          execSpec,
+        });
+        return res.status(201).json({ session });
+      }
+
+      const session = ptyManager.createSession({
+        name,
+        cwd,
+        shell,
+        cols,
+        rows,
+        tmuxSession,
+        ownerId: req.user.id,
+      });
       res.status(201).json({ session });
     } catch (err) {
       next(err);
@@ -277,7 +501,7 @@ export function createTerminalServer(options = {}) {
 
   app.put('/api/sessions/reorder', (req, res, next) => {
     try {
-      const sessions = ptyManager.reorderSessions(req.body?.ids);
+      const sessions = ptyManager.reorderSessions(req.body?.ids, req.user.id);
       res.json({ sessions });
     } catch (err) {
       next(err);
@@ -286,7 +510,7 @@ export function createTerminalServer(options = {}) {
 
   app.patch('/api/sessions/:id', (req, res, next) => {
     try {
-      const session = ptyManager.renameSession(req.params.id, req.body?.name);
+      const session = ptyManager.renameSession(req.params.id, req.body?.name, req.user.id);
       if (!session) {
         return res.status(404).json({ error: 'Session not found' });
       }
@@ -297,7 +521,7 @@ export function createTerminalServer(options = {}) {
   });
 
   app.delete('/api/sessions/:id', (req, res) => {
-    const deleted = ptyManager.deleteSession(req.params.id);
+    const deleted = ptyManager.deleteSession(req.params.id, req.user.id);
     if (!deleted) {
       return res.status(404).json({ error: 'Session not found' });
     }
@@ -305,7 +529,7 @@ export function createTerminalServer(options = {}) {
   });
 
   app.get('/api/sessions/:id/transcript', (req, res) => {
-    const transcript = ptyManager.getTranscript(req.params.id);
+    const transcript = ptyManager.getTranscript(req.params.id, req.user.id);
     if (!transcript) {
       return res.status(404).json({ error: 'Session not found' });
     }
@@ -315,9 +539,12 @@ export function createTerminalServer(options = {}) {
     res.send(transcript.text);
   });
 
-  // tmux discovery
-  app.get('/api/tmux', async (_req, res, next) => {
+  // tmux discovery (admin only)
+  app.get('/api/tmux', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.json({ available: false, sessions: [] });
+      }
       const info = await getTmuxInfo();
       res.json(info);
     } catch (err) {
@@ -325,12 +552,13 @@ export function createTerminalServer(options = {}) {
     }
   });
 
-  // Files & Diffs Explorer endpoints
+  // Files & Diffs Explorer endpoints (strictly jailed to user workspace for members)
   app.get('/api/files/list', async (req, res, next) => {
     try {
+      const rootJail = getRequestRootJail(req);
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
       const showHidden = req.query.showHidden === 'true' || req.query.showHidden === '1';
-      const result = await listDirectory(requestedPath, { showHidden });
+      const result = await listDirectory(requestedPath, { showHidden, rootJail });
       res.json(result);
     } catch (err) {
       next(err);
@@ -339,20 +567,39 @@ export function createTerminalServer(options = {}) {
 
   app.get('/api/files/read', async (req, res, next) => {
     try {
+      const rootJail = getRequestRootJail(req);
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
       const maxBytes =
         req.query.maxBytes !== undefined && req.query.maxBytes !== ''
           ? Number(req.query.maxBytes)
           : undefined;
-      const result = await readFileContent(requestedPath, maxBytes !== undefined ? { maxBytes } : {});
+      const result = await readFileContent(requestedPath, {
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+        rootJail,
+      });
       res.json(result);
     } catch (err) {
       next(err);
     }
   });
 
+  const SANDBOX_VCS_FORBIDDEN_MSG =
+    'Host-side VCS operations are disabled in sandbox mode; run git inside your container terminal.';
+
   app.get('/api/diffs/summary', async (req, res, next) => {
     try {
+      // Never execute host git/jj against an untrusted member workspace (prevents .git/config RCE)
+      if (req.user.role === 'member') {
+        return res.json({
+          repoRoot: null,
+          vcs: null,
+          branch: null,
+          currentRef: null,
+          mode: 'working',
+          files: [],
+          commits: [],
+        });
+      }
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
       const ref = typeof req.query.ref === 'string' ? req.query.ref : '';
       const limit =
@@ -371,6 +618,9 @@ export function createTerminalServer(options = {}) {
 
   app.get('/api/diffs/file', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
       const file = typeof req.query.file === 'string' ? req.query.file : '';
       const ref = typeof req.query.ref === 'string' ? req.query.ref : '';
@@ -392,12 +642,16 @@ export function createTerminalServer(options = {}) {
   // File actions (lint, atomic write, pre-save diff, raw image/SVG preview, live log tail)
   app.post('/api/files/lint', async (req, res, next) => {
     try {
+      const rootJail = getRequestRootJail(req);
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       if (!requestedPath.trim()) {
         return res.status(400).json({ error: 'File path is required' });
       }
-      const result = await lintFileContent(requestedPath, body.content);
+      const targetPath = rootJail
+        ? await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false })
+        : requestedPath;
+      const result = await lintFileContent(targetPath, body.content);
       res.json(result);
     } catch (err) {
       next(err);
@@ -406,6 +660,7 @@ export function createTerminalServer(options = {}) {
 
   app.put('/api/files/write', async (req, res, next) => {
     try {
+      const rootJail = getRequestRootJail(req);
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const hasExpectedMtime =
@@ -413,6 +668,7 @@ export function createTerminalServer(options = {}) {
       const result = await writeFileAtomic(requestedPath, body.content, {
         ...(hasExpectedMtime ? { expectedMtimeMs: body.expectedMtimeMs } : {}),
         skipLint: Boolean(body.skipLint),
+        rootJail,
       });
       res.json(result);
     } catch (err) {
@@ -422,9 +678,10 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/files/preview-diff', async (req, res, next) => {
     try {
+      const rootJail = getRequestRootJail(req);
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
-      const result = await previewUnsavedDiff(requestedPath, body.content);
+      const result = await previewUnsavedDiff(requestedPath, body.content, { rootJail });
       res.json(result);
     } catch (err) {
       next(err);
@@ -433,8 +690,9 @@ export function createTerminalServer(options = {}) {
 
   app.get('/api/files/raw', async (req, res, next) => {
     try {
+      const rootJail = getRequestRootJail(req);
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
-      const result = await getRawPreviewFile(requestedPath);
+      const result = await getRawPreviewFile(requestedPath, { rootJail });
       res.setHeader('Content-Type', result.mimeType);
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -449,6 +707,7 @@ export function createTerminalServer(options = {}) {
 
   app.get('/api/files/tail', async (req, res, next) => {
     try {
+      const rootJail = getRequestRootJail(req);
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
       const offset =
         req.query.offset !== undefined && req.query.offset !== ''
@@ -461,6 +720,7 @@ export function createTerminalServer(options = {}) {
       const result = await tailFile(requestedPath, {
         offset,
         ...(lines !== undefined ? { lines } : {}),
+        rootJail,
       });
       res.json(result);
     } catch (err) {
@@ -468,9 +728,27 @@ export function createTerminalServer(options = {}) {
     }
   });
 
-  // Interactive VCS (git / jj) actions
+  // Interactive VCS (git / jj) actions (disabled on host for sandboxed members to prevent .git/config RCE)
   app.get('/api/vcs/branches', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.json({
+          repoRoot: null,
+          vcs: null,
+          hasJj: false,
+          isColocated: false,
+          current: null,
+          branches: [],
+          capabilities: {
+            canStage: false,
+            canDiscard: false,
+            canBranch: false,
+            canCommit: false,
+            canPull: false,
+            canPush: false,
+          },
+        });
+      }
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
       const result = await getVcsBranches(requestedPath);
       res.json(result);
@@ -481,6 +759,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/stage', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const file = typeof body.file === 'string' ? body.file : '';
@@ -493,6 +774,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/unstage', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const file = typeof body.file === 'string' ? body.file : '';
@@ -505,6 +789,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/hunk', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const result = await applyHunkPatch(requestedPath, {
@@ -520,6 +807,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/discard', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const file = typeof body.file === 'string' ? body.file : '';
@@ -532,6 +822,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/branch', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const result = await switchBranch(requestedPath, {
@@ -546,6 +839,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/commit', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const result = await commitChanges(requestedPath, {
@@ -560,6 +856,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/pull', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const result = await pullRepo(requestedPath);
@@ -571,6 +870,9 @@ export function createTerminalServer(options = {}) {
 
   app.post('/api/vcs/push', async (req, res, next) => {
     try {
+      if (req.user.role === 'member') {
+        return res.status(403).json({ error: SANDBOX_VCS_FORBIDDEN_MSG });
+      }
       const body = req.body || {};
       const requestedPath = typeof body.path === 'string' ? body.path : '';
       const branch = typeof body.branch === 'string' ? body.branch : undefined;
@@ -662,7 +964,8 @@ export function createTerminalServer(options = {}) {
       return;
     }
 
-    if (!authManager.isAuthenticated(req)) {
+    const authCtx = authManager.getAuthContext(req);
+    if (!authCtx.authenticated || !authCtx.user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -670,17 +973,18 @@ export function createTerminalServer(options = {}) {
 
     const sessionId = match[1];
     wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req, sessionId);
+      wss.emit('connection', ws, req, sessionId, authCtx.user);
     });
   });
 
-  wss.on('connection', (ws, _req, sessionId) => {
+  wss.on('connection', (ws, _req, sessionId, user) => {
+    const ownerId = user?.id || 'admin';
     ws.isAlive = true;
     ws.on('pong', () => {
       ws.isAlive = true;
     });
 
-    const attached = ptyManager.attachClient(sessionId, ws);
+    const attached = ptyManager.attachClient(sessionId, ws, ownerId);
     if (!attached) {
       try {
         ws.send(JSON.stringify({ type: 'error', message: `Session not found: ${sessionId}` }));
@@ -711,17 +1015,17 @@ export function createTerminalServer(options = {}) {
       switch (msg.type) {
         case 'input':
           if (typeof msg.data === 'string') {
-            ptyManager.writeInput(sessionId, msg.data);
+            ptyManager.writeInput(sessionId, msg.data, ownerId);
           }
           break;
         case 'resize':
-          ptyManager.resize(sessionId, msg.cols, msg.rows);
+          ptyManager.resize(sessionId, msg.cols, msg.rows, ownerId);
           break;
         case 'ping':
           ws.send(JSON.stringify({ type: 'pong', ts: msg.ts ?? Date.now() }));
           break;
         case 'clear':
-          ptyManager.clearScrollback(sessionId);
+          ptyManager.clearScrollback(sessionId, ownerId);
           break;
         default:
           ws.send(JSON.stringify({ type: 'error', message: `Unknown message type: ${msg.type}` }));
@@ -761,6 +1065,7 @@ export function createTerminalServer(options = {}) {
     wss,
     ptyManager,
     sessionStore,
+    sandboxManager,
     flameServicesClient,
     authManager,
     init,

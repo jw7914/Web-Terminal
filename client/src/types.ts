@@ -1,23 +1,94 @@
+export type UserRole = 'admin' | 'member';
+
+export type SandboxContainerStatus = 'running' | 'exited' | 'missing' | 'unavailable';
+
+export interface CurrentUserInfo {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+}
+
+export interface AdminUserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  disabled: boolean;
+  passkeyCount: number;
+  sessionCount: number;
+  containerStatus: SandboxContainerStatus | null;
+  workspaceDir: string | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface AdminInviteRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface DockerSandboxInfo {
+  available: boolean;
+  version: string | null;
+  image: string;
+  error: string | null;
+  setupHint?: string;
+}
+
+export interface AdminUsersResponse {
+  users: AdminUserRecord[];
+  invites: AdminInviteRecord[];
+  docker: DockerSandboxInfo;
+}
+
+export interface CreatedUserInvite {
+  invite: AdminInviteRecord;
+  code: string;
+  inviteUrl?: string;
+}
+
+export interface CreateUserInviteInput {
+  username: string;
+  displayName?: string;
+  role?: UserRole;
+  expiresInHours?: number;
+}
+
+export interface UpdateAdminUserInput {
+  disabled?: boolean;
+  displayName?: string;
+  role?: UserRole;
+}
+
 export interface SystemInfo {
+  mode?: 'host' | 'sandbox';
   hostname: string;
-  platform: string;
-  distro: string;
-  kernel: string;
-  arch: string;
-  tailscaleIp: string | null;
-  localIps: string[];
-  uptimeSeconds: number;
-  cpuPercent: number;
-  cpuCores: number;
-  loadAvg: [number, number, number] | number[];
-  memTotalBytes: number;
-  memUsedBytes: number;
-  diskTotalBytes: number;
-  diskUsedBytes: number;
-  diskMount: string;
-  shell: string;
   user: string;
   cwd: string;
+  workspaceRoot?: string;
+  containerStatus?: SandboxContainerStatus;
+  dockerAvailable?: boolean;
+  platform?: string;
+  distro?: string;
+  kernel?: string;
+  arch?: string;
+  tailscaleIp?: string | null;
+  localIps?: string[];
+  uptimeSeconds?: number;
+  cpuPercent?: number;
+  cpuCores?: number;
+  loadAvg?: [number, number, number] | number[];
+  memTotalBytes?: number;
+  memUsedBytes?: number;
+  diskTotalBytes?: number;
+  diskUsedBytes?: number;
+  diskMount?: string;
+  shell?: string;
 }
 
 export interface SessionInfo {
@@ -68,6 +139,7 @@ export interface CreateSessionInput {
   name?: string;
   cwd?: string;
   shell?: string;
+  tmuxSession?: string;
   cols?: number;
   rows?: number;
 }
@@ -82,6 +154,8 @@ export interface AuthStatus {
   passkeyCount: number;
   currentPasskeyId?: string;
   currentPasskeyName?: string;
+  currentUser?: CurrentUserInfo | null;
+  multiUser?: boolean;
 }
 
 export interface PasskeyInfo {
@@ -96,7 +170,17 @@ export interface PasskeyInfo {
 
 export interface InviteCodeResponse {
   code: string;
+  inviteUrl?: string;
   expiresAt: string | number;
+}
+
+export interface InvitePreviewResponse {
+  valid: boolean;
+  type?: 'user' | 'device' | 'setup' | string;
+  username?: string | null;
+  displayName?: string | null;
+  role?: UserRole | null;
+  expiresAt?: string | number | null;
 }
 
 // Files & Diffs Explorer types

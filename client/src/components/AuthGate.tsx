@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   browserSupportsWebAuthn,
   startAuthentication,
@@ -15,9 +15,10 @@ import {
   ChevronUp,
   Loader2,
   Lock,
+  Sparkles,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AuthStatus } from '../types';
+import type { AuthStatus, InvitePreviewResponse } from '../types';
 import { formatPasskeyError } from '../utils/passkey';
 
 interface AuthGateProps {
@@ -29,8 +30,64 @@ export const AuthGate: React.FC<AuthGateProps> = ({ status, onAuthenticated }) =
   const [setupCode, setSetupCode] = useState('');
   const [passkeyName, setPasskeyName] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [invitedFromLink, setInvitedFromLink] = useState(false);
+  const [invitePreview, setInvitePreview] = useState<InvitePreviewResponse | null>(null);
   const [busyMode, setBusyMode] = useState<'none' | 'signin' | 'register'>('none');
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const pathMatch = url.pathname.match(/^\/invite\/([^/?#]+)\/?$/i);
+      const pathCode = pathMatch ? decodeURIComponent(pathMatch[1]).trim() : '';
+      const queryCode = url.searchParams.get('invite')?.trim() || '';
+      const extractedCode = pathCode || queryCode;
+
+      if (extractedCode) {
+        setSetupCode(extractedCode);
+        setInviteOpen(true);
+        setInvitedFromLink(true);
+        if (pathCode) {
+          window.history.replaceState({}, '', '/');
+        } else {
+          url.searchParams.delete('invite');
+          const cleaned = `${url.pathname}${url.search}${url.hash}` || '/';
+          window.history.replaceState({}, '', cleaned);
+        }
+      }
+    } catch {
+      // Ignore malformed location URLs
+    }
+  }, []);
+
+  useEffect(() => {
+    const trimmed = setupCode.trim();
+    if ((!inviteOpen && status.hasPasskeys) || trimmed.length < 4) {
+      setInvitePreview(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void api
+        .previewInvite(trimmed)
+        .then((res) => {
+          if (!cancelled) {
+            setInvitePreview(res);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setInvitePreview(null);
+          }
+        });
+    }, invitedFromLink ? 0 : 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [setupCode, inviteOpen, invitedFromLink, status.hasPasskeys]);
 
   const webAuthnSupported =
     typeof window !== 'undefined' ? browserSupportsWebAuthn() : true;
@@ -262,12 +319,72 @@ export const AuthGate: React.FC<AuthGateProps> = ({ status, onAuthenticated }) =
           ) : (
             /* Mode B: Passkey Sign-In */
             <div className="space-y-4">
+              {invitePreview?.valid ? (
+                <div
+                  data-testid="invite-welcome-banner"
+                  className="rounded-lg bg-[#0069ff]/15 border border-[#0080ff]/45 px-3.5 py-2.5 flex items-start gap-2.5 text-[12.5px] text-[#dbeafe]"
+                >
+                  <Sparkles className="w-4 h-4 text-[#60a5fa] shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    {invitePreview.username ? (
+                      <>
+                        <p className="font-semibold text-[#f1f5f9]">
+                          Invited as{' '}
+                          <span className="font-mono text-[#93c5fd]">
+                            @{invitePreview.username}
+                          </span>{' '}
+                          <span className="text-[#93c5fd] font-medium">
+                            ({invitePreview.role === 'admin' ? 'Admin' : 'Sandboxed Member'})
+                          </span>
+                        </p>
+                        <p className="text-[12px] text-[#cbd5e1]">
+                          {invitePreview.displayName &&
+                          invitePreview.displayName !== invitePreview.username
+                            ? `Welcome, ${invitePreview.displayName}! `
+                            : ''}
+                          Register a passkey below to access your workspace.
+                        </p>
+                      </>
+                    ) : invitePreview.type === 'device' ? (
+                      <p>
+                        Device invite verified! Register a passkey below to enroll this device.
+                      </p>
+                    ) : (
+                      <p>You&apos;ve been invited! Register a passkey to access your workspace.</p>
+                    )}
+                  </div>
+                </div>
+              ) : invitedFromLink && invitePreview && !invitePreview.valid ? (
+                <div
+                  data-testid="invite-invalid-banner"
+                  className="rounded-lg bg-amber-500/10 border border-amber-400/35 px-3.5 py-2.5 flex items-start gap-2.5 text-[12.5px] text-amber-200"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    This invite link is expired or already used. Ask the admin for a fresh invite
+                    or paste a valid code below.
+                  </span>
+                </div>
+              ) : invitedFromLink ? (
+                <div
+                  data-testid="invite-welcome-banner"
+                  className="rounded-lg bg-[#0069ff]/15 border border-[#0080ff]/45 px-3.5 py-2.5 flex items-start gap-2.5 text-[12.5px] text-[#dbeafe]"
+                >
+                  <Sparkles className="w-4 h-4 text-[#60a5fa] shrink-0 mt-0.5" />
+                  <span>
+                    You&apos;ve been invited! Register a passkey to access your workspace.
+                  </span>
+                </div>
+              ) : null}
+
               <div>
                 <h1 className="text-[19px] font-semibold tracking-tight text-[#f1f5f9]">
-                  Sign in to Terminal
+                  {invitedFromLink ? 'Accept Workspace Invite' : 'Sign in to Terminal'}
                 </h1>
                 <p className="text-[13px] text-[#94a3b8] mt-1.5 leading-relaxed">
-                  Verify your identity with a registered passkey to access this host console.
+                  {invitedFromLink
+                    ? 'Your invite code has been pre-filled below. Create a passkey on this device to sign in.'
+                    : 'Verify your identity with a registered passkey to access this host console.'}
                 </p>
               </div>
 
@@ -313,7 +430,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ status, onAuthenticated }) =
                   data-testid="toggle-invite-register"
                   className="w-full flex items-center justify-between text-[12.5px] font-medium text-[#94a3b8] hover:text-[#f1f5f9] transition-colors py-1"
                 >
-                  <span>Have an invite code? Register this device</span>
+                  <span>Have an invite code? Register a passkey</span>
                   {inviteOpen ? (
                     <ChevronUp className="w-4 h-4 text-[#64748b]" />
                   ) : (
@@ -332,7 +449,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ status, onAuthenticated }) =
                         htmlFor="invite-code"
                         className="block text-[11.5px] font-semibold text-[#e2e8f0] mb-1"
                       >
-                        Device Invite Code
+                        Invite Code
                       </label>
                       <input
                         id="invite-code"
@@ -376,7 +493,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({ status, onAuthenticated }) =
                       type="submit"
                       disabled={isBusy || passkeysBlocked}
                       data-testid="invite-register-btn"
-                      className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-md bg-[#031b4e] hover:bg-[#0a255e] border border-[#0069ff]/50 text-[#f1f5f9] text-[13px] font-semibold disabled:opacity-50 transition-colors"
+                      className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-md text-[13px] font-semibold disabled:opacity-50 transition-colors ${
+                        invitedFromLink
+                          ? 'bg-[#0069ff] hover:bg-[#0080ff] border border-[#3b9eff]/50 text-white shadow-md shadow-[#0069ff]/25'
+                          : 'bg-[#031b4e] hover:bg-[#0a255e] border border-[#0069ff]/50 text-[#f1f5f9]'
+                      }`}
                     >
                       {busyMode === 'register' ? (
                         <>
@@ -385,8 +506,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ status, onAuthenticated }) =
                         </>
                       ) : (
                         <>
-                          <KeyRound className="w-3.5 h-3.5 text-[#60a5fa]" />
-                          Register This Device
+                          <KeyRound
+                            className={`w-3.5 h-3.5 ${
+                              invitedFromLink ? 'text-white' : 'text-[#60a5fa]'
+                            }`}
+                          />
+                          {invitedFromLink ? 'Register Passkey' : 'Register This Device'}
                         </>
                       )}
                     </button>

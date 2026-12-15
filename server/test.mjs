@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -10,6 +11,7 @@ import { WebSocket } from 'ws';
 
 import { createTerminalServer } from './index.js';
 import { stripAnsi } from './ptyManager.js';
+import { SandboxManager } from './sandboxManager.js';
 import { DEFAULT_MONGODB_URI } from './sessionStore.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2173,6 +2175,712 @@ async function runTests() {
         assert.ok(typeof pushRes.body.error === 'string' && pushRes.body.error.length > 0);
       } finally {
         fs.rmSync(vcsDir, { recursive: true, force: true });
+      }
+    });
+
+    // =========================================================================
+    // Multi-User Passkey RBAC, Path Jail & Docker Sandbox Suite
+    // =========================================================================
+    console.log('\nRunning Multi-User, RBAC, Path Jail & Sandbox tests');
+
+    await test('v1->v2 auth.json migration, assign-passkey CLI, invite links/preview, RBAC, cross-user isolation, workspace jail, fail-closed Docker sandbox, and instant revocation', async () => {
+      // Put dataDir inside a fake parent git repo to prove member rootJail never walks above workspace
+      const outerParent = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-multiuser-'));
+      fs.mkdirSync(path.join(outerParent, '.git'), { recursive: true });
+      const muDataDir = path.join(outerParent, 'data');
+      fs.mkdirSync(muDataDir, { recursive: true });
+
+      const secret = crypto.randomBytes(32).toString('hex');
+      const nowIso = new Date().toISOString();
+      // Seed a legacy v1 auth.json (no `users` array, no `version`, no `userId` on passkeys)
+      const v1State = {
+        sessionSecret: secret,
+        passkeys: [
+          {
+            id: 'pk-admin-v1',
+            publicKey: Buffer.from('admin-pub-key').toString('base64url'),
+            counter: 1,
+            transports: ['internal'],
+            deviceType: 'multiDevice',
+            backedUp: true,
+            name: 'Primary Device',
+            createdAt: nowIso,
+            lastUsedAt: nowIso,
+          },
+          {
+            id: 'pk-seb-v1',
+            publicKey: Buffer.from('seb-pub-key').toString('base64url'),
+            counter: 1,
+            transports: ['internal'],
+            deviceType: 'singleDevice',
+            backedUp: false,
+            name: 'seb',
+            createdAt: nowIso,
+            lastUsedAt: nowIso,
+          },
+        ],
+        setupCode: null,
+      };
+      fs.writeFileSync(path.join(muDataDir, 'auth.json'), JSON.stringify(v1State, null, 2), {
+        mode: 0o600,
+      });
+
+      // Sign a legacy v1 session token (NO userId in payload) for pk-admin-v1 BEFORE booting server
+      const v1Payload = Buffer.from(
+        JSON.stringify({
+          sid: 'legacy-sid-1',
+          passkeyId: 'pk-admin-v1',
+          passkeyName: 'Primary Device',
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        }),
+        'utf8'
+      ).toString('base64url');
+      const v1Sig = crypto.createHmac('sha256', secret).update(v1Payload).digest('hex');
+      const legacyAdminCookie = `wt_session=${encodeURIComponent(`${v1Payload}.${v1Sig}`)}`;
+
+      // Mock Docker runner state
+      let dockerAvailable = false;
+      const dockerCalls = [];
+      const containerStates = new Map();
+      const mockRunner = async (_bin, args) => {
+        dockerCalls.push(args);
+        if (!dockerAvailable) {
+          throw new Error('permission denied while trying to connect to Docker daemon socket');
+        }
+        if (args[0] === 'info') {
+          return { stdout: '29.1.0\n', stderr: '' };
+        }
+        if (args[0] === 'inspect') {
+          const cname = args[args.length - 1];
+          const st = containerStates.get(cname);
+          if (!st) throw new Error(`Error: No such object: ${cname}`);
+          return { stdout: `${st}\n`, stderr: '' };
+        }
+        if (args[0] === 'run') {
+          const nameIdx = args.indexOf('--name');
+          const cname = nameIdx !== -1 ? args[nameIdx + 1] : 'unknown';
+          containerStates.set(cname, 'running');
+          return { stdout: 'fake-container-id\n', stderr: '' };
+        }
+        if (args[0] === 'start') {
+          containerStates.set(args[args.length - 1], 'running');
+          return { stdout: `${args[args.length - 1]}\n`, stderr: '' };
+        }
+        if (args[0] === 'stop') {
+          const cname = args[args.length - 1];
+          if (containerStates.has(cname)) containerStates.set(cname, 'exited');
+          return { stdout: `${cname}\n`, stderr: '' };
+        }
+        if (args[0] === 'rm') {
+          containerStates.delete(args[args.length - 1]);
+          return { stdout: `${args[args.length - 1]}\n`, stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      };
+
+      const workspacesDir = path.join(muDataDir, 'workspaces');
+      // Use a tiny fake docker script when spawning PTY so node-pty spawns cleanly in tests
+      const fakeDockerScript = path.join(outerParent, 'fake-docker.sh');
+      fs.writeFileSync(
+        fakeDockerScript,
+        '#!/bin/sh\nexec /bin/sh\n',
+        { mode: 0o755 }
+      );
+
+      const mockSandbox = new SandboxManager({
+        workspacesDir,
+        dockerBin: fakeDockerScript,
+        runner: mockRunner,
+      });
+
+      const muServer = createTerminalServer({
+        dataDir: muDataDir,
+        authRequired: true,
+        autoCreateDefault: false,
+        token: '',
+        mongoUri: '',
+        sandboxManager: mockSandbox,
+        flameApiUrl: 'http://127.0.0.1:5005',
+      });
+      await new Promise((resolve) => muServer.server.listen(0, '127.0.0.1', resolve));
+      const muPort = muServer.server.address().port;
+      const muBase = `http://127.0.0.1:${muPort}`;
+      const muWsBase = `ws://127.0.0.1:${muPort}`;
+
+      try {
+        // 1. Verify v1 -> v2 auto-migration kept legacy admin cookie valid
+        const statusRes = await fetch(`${muBase}/api/auth/status`, {
+          headers: { Cookie: legacyAdminCookie },
+        });
+        assert.equal(statusRes.status, 200);
+        const statusBody = await statusRes.json();
+        assert.equal(statusBody.authenticated, true);
+        assert.equal(statusBody.multiUser, true);
+        assert.equal(statusBody.currentUser?.id, 'admin');
+        assert.equal(statusBody.currentUser?.role, 'admin');
+
+        // 2. Test authCli assign-passkey moving pk-seb-v1 -> member user `seb`
+        const cliEnv = { ...process.env, DATA_DIR: muDataDir };
+        const assignOut = execFileSync(
+          process.execPath,
+          [AUTH_CLI_PATH, 'assign-passkey', 'pk-seb-v1', 'seb', '--role', 'member', '--display-name', 'Seb'],
+          { env: cliEnv, encoding: 'utf8' }
+        );
+        assert.ok(assignOut.includes('@seb'));
+
+        // Refuses reassigning the last remaining active admin passkey
+        assert.throws(() => {
+          execFileSync(
+            process.execPath,
+            [AUTH_CLI_PATH, 'assign-passkey', 'pk-admin-v1', 'seb'],
+            { env: cliEnv, encoding: 'utf8', stdio: 'pipe' }
+          );
+        });
+
+        // Mint cookie for seb's reassigned passkey -> should authenticate as member `seb`
+        const sebToken = muServer.authManager.createSessionToken({
+          passkeyId: 'pk-seb-v1',
+          passkeyName: 'seb',
+        });
+        const sebCookie = `wt_session=${encodeURIComponent(sebToken)}`;
+
+        const sebStatus = await (
+          await fetch(`${muBase}/api/auth/status`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.equal(sebStatus.authenticated, true);
+        assert.equal(sebStatus.currentUser?.username, 'seb');
+        assert.equal(sebStatus.currentUser?.displayName, 'Seb');
+        assert.equal(sebStatus.currentUser?.role, 'member');
+        const sebUserId = sebStatus.currentUser.id;
+
+        // 3. Admin invite creation, inviteUrl, public invite-preview, duplicate 409, and revocation
+        const deviceInvRes = await fetch(`${muBase}/api/auth/invite`, {
+          method: 'POST',
+          headers: { Cookie: legacyAdminCookie },
+        });
+        assert.equal(deviceInvRes.status, 200);
+        const deviceInv = await deviceInvRes.json();
+        assert.ok(deviceInv.code);
+        assert.ok(deviceInv.inviteUrl.endsWith(`/invite/${deviceInv.code}`));
+
+        const invRes = await fetch(`${muBase}/api/admin/invites`, {
+          method: 'POST',
+          headers: { Cookie: legacyAdminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'alice', displayName: 'Alice', role: 'member', expiresInHours: 24 }),
+        });
+        assert.equal(invRes.status, 201);
+        const invBody = await invRes.json();
+        assert.equal(invBody.invite.username, 'alice');
+        assert.equal(invBody.invite.role, 'member');
+        assert.ok(invBody.code);
+        assert.ok(invBody.inviteUrl.endsWith(`/invite/${invBody.code}`));
+
+        // Public invite-preview works without auth
+        const previewOk = await (
+          await fetch(`${muBase}/api/auth/invite-preview?code=${encodeURIComponent(invBody.code)}`)
+        ).json();
+        assert.equal(previewOk.valid, true);
+        assert.equal(previewOk.type, 'user');
+        assert.equal(previewOk.username, 'alice');
+        assert.equal(previewOk.displayName, 'Alice');
+        assert.equal(previewOk.role, 'member');
+
+        const previewBad = await (
+          await fetch(`${muBase}/api/auth/invite-preview?code=XXXX-YYYY-ZZZZ-AAAA`)
+        ).json();
+        assert.equal(previewBad.valid, false);
+
+        // Duplicate username invite -> 409
+        const dupInvRes = await fetch(`${muBase}/api/admin/invites`, {
+          method: 'POST',
+          headers: { Cookie: legacyAdminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'alice', displayName: 'Alice 2' }),
+        });
+        assert.equal(dupInvRes.status, 409);
+
+        // Duplicate against existing user (`seb`) -> 409
+        const dupExistingRes = await fetch(`${muBase}/api/admin/invites`, {
+          method: 'POST',
+          headers: { Cookie: legacyAdminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'seb' }),
+        });
+        assert.equal(dupExistingRes.status, 409);
+
+        // Registration options accepts alice's invite code and returns invitePreview
+        const regOptRes = await fetch(`${muBase}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ setupCode: invBody.code }),
+        });
+        assert.equal(regOptRes.status, 200);
+        const regOpt = await regOptRes.json();
+        assert.equal(regOpt.invitePreview?.username, 'alice');
+
+        // Revoke invite -> preview becomes invalid
+        const revRes = await fetch(`${muBase}/api/admin/invites/${invBody.invite.id}`, {
+          method: 'DELETE',
+          headers: { Cookie: legacyAdminCookie },
+        });
+        assert.equal(revRes.status, 200);
+        const previewAfterRev = await (
+          await fetch(`${muBase}/api/auth/invite-preview?code=${encodeURIComponent(invBody.code)}`)
+        ).json();
+        assert.equal(previewAfterRev.valid, false);
+
+        // 4. Member RBAC enforcement
+        for (const adminEp of [
+          { method: 'GET', path: '/api/admin/users' },
+          { method: 'POST', path: '/api/admin/invites', body: { username: 'bob' } },
+          { method: 'PATCH', path: `/api/admin/users/${sebUserId}`, body: { role: 'admin' } },
+          { method: 'DELETE', path: `/api/admin/users/${sebUserId}` },
+        ]) {
+          const r = await fetch(`${muBase}${adminEp.path}`, {
+            method: adminEp.method,
+            headers: {
+              Cookie: sebCookie,
+              ...(adminEp.body ? { 'Content-Type': 'application/json' } : {}),
+            },
+            ...(adminEp.body ? { body: JSON.stringify(adminEp.body) } : {}),
+          });
+          assert.equal(r.status, 403, `Expected 403 for member on ${adminEp.method} ${adminEp.path}`);
+        }
+
+        // Member gets sanitized sandbox system info (no host CPU/RAM/IPs), disabled services, empty tmux
+        const sebSys = await (
+          await fetch(`${muBase}/api/system`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.equal(sebSys.mode, 'sandbox');
+        assert.equal(sebSys.user, 'seb');
+        assert.equal(sebSys.hostname, 'seb-sandbox');
+        assert.equal('cpuPercent' in sebSys, false);
+        assert.equal('memTotalBytes' in sebSys, false);
+        assert.equal('localIps' in sebSys, false);
+
+        const sebSvc = await (
+          await fetch(`${muBase}/api/services`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.equal(sebSvc.enabled, false);
+        assert.deepEqual(sebSvc.apps, []);
+
+        const sebTmux = await (
+          await fetch(`${muBase}/api/tmux`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.deepEqual(sebTmux, { available: false, sessions: [] });
+
+        // 5. Cross-user session isolation
+        const adminCreateRes = await fetch(`${muBase}/api/sessions`, {
+          method: 'POST',
+          headers: { Cookie: legacyAdminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Admin Host Shell' }),
+        });
+        assert.equal(adminCreateRes.status, 201);
+        const adminSessId = (await adminCreateRes.json()).session.id;
+
+        // Seb cannot see, rename, delete, transcript, or WS-attach Admin's session
+        const sebSessions = await (
+          await fetch(`${muBase}/api/sessions`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.deepEqual(sebSessions.sessions, []);
+
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/sessions/${adminSessId}`, {
+              method: 'PATCH',
+              headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: 'Hijacked' }),
+            })
+          ).status,
+          404
+        );
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/sessions/${adminSessId}`, {
+              method: 'DELETE',
+              headers: { Cookie: sebCookie },
+            })
+          ).status,
+          404
+        );
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/sessions/${adminSessId}/transcript`, {
+              headers: { Cookie: sebCookie },
+            })
+          ).status,
+          404
+        );
+
+        const { ws: crossWs } = await connectWs(`${muWsBase}/ws/terminal/${adminSessId}`, {
+          Cookie: sebCookie,
+        });
+        const crossErr = await crossWs.waitFor((m) => m.type === 'error', 3000, 'cross-user ws error');
+        assert.ok(crossErr.message.toLowerCase().includes('not found'));
+        await new Promise((resolve) => {
+          if (crossWs.readyState === WebSocket.CLOSED) return resolve();
+          crossWs.once('close', resolve);
+        });
+
+        // Member cannot request host tmux or custom host shell
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/sessions`, {
+              method: 'POST',
+              headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tmuxSession: 'host' }),
+            })
+          ).status,
+          403
+        );
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/sessions`, {
+              method: 'POST',
+              headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ shell: '/bin/sh' }),
+            })
+          ).status,
+          403
+        );
+
+        // 6. Strict workspace path jail (files, writes, symlinks, parent .git isolation)
+        const sebWsDir = mockSandbox.ensureUserWorkspaceDir('seb');
+        const sebList = await (
+          await fetch(`${muBase}/api/files/list`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.equal(sebList.path, fs.realpathSync(sebWsDir));
+        assert.equal(sebList.parentPath, null);
+        // Must NOT detect the outerParent/.git above workspace!
+        assert.equal(sebList.isRepo, false);
+        assert.equal(sebList.repoRoot, null);
+
+        const sebDiff = await (
+          await fetch(`${muBase}/api/diffs/summary`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.equal(sebDiff.repoRoot, null);
+
+        // Security regression (#124-1): crafted .git/config with core.fsmonitor inside member workspace
+        // MUST NEVER trigger host git execution; /api/diffs/file & POST /api/vcs/* MUST return 403!
+        const rceMarker = path.join(outerParent, 'rce-pwned-marker');
+        fs.mkdirSync(path.join(sebWsDir, '.git'), { recursive: true });
+        fs.writeFileSync(
+          path.join(sebWsDir, '.git', 'HEAD'),
+          'ref: refs/heads/main\n'
+        );
+        fs.writeFileSync(
+          path.join(sebWsDir, '.git', 'config'),
+          `[core]\n\trepositoryformatversion = 0\n\tfsmonitor = touch ${rceMarker}\n`
+        );
+
+        const sebListWithGit = await (
+          await fetch(`${muBase}/api/files/list`, { headers: { Cookie: sebCookie } })
+        ).json();
+        assert.equal(sebListWithGit.isRepo, false);
+        assert.equal(sebListWithGit.repoRoot, null);
+
+        const sebDiffWithGit = await (
+          await fetch(`${muBase}/api/diffs/summary?path=${encodeURIComponent(sebWsDir)}`, {
+            headers: { Cookie: sebCookie },
+          })
+        ).json();
+        assert.equal(sebDiffWithGit.repoRoot, null);
+        assert.deepEqual(sebDiffWithGit.files, []);
+
+        const sebBranchesWithGit = await (
+          await fetch(`${muBase}/api/vcs/branches?path=${encodeURIComponent(sebWsDir)}`, {
+            headers: { Cookie: sebCookie },
+          })
+        ).json();
+        assert.equal(sebBranchesWithGit.repoRoot, null);
+        assert.equal(sebBranchesWithGit.capabilities.canStage, false);
+        assert.equal(sebBranchesWithGit.capabilities.canCommit, false);
+
+        const sebFileDiffRes = await fetch(
+          `${muBase}/api/diffs/file?path=${encodeURIComponent(sebWsDir)}&file=hello.txt`,
+          { headers: { Cookie: sebCookie } }
+        );
+        assert.equal(sebFileDiffRes.status, 403);
+
+        for (const vcsEp of [
+          { path: '/api/vcs/stage', body: { path: sebWsDir, file: 'hello.txt' } },
+          { path: '/api/vcs/unstage', body: { path: sebWsDir, file: 'hello.txt' } },
+          { path: '/api/vcs/hunk', body: { path: sebWsDir, file: 'hello.txt', patch: 'x', mode: 'stage' } },
+          { path: '/api/vcs/discard', body: { path: sebWsDir, file: 'hello.txt' } },
+          { path: '/api/vcs/branch', body: { path: sebWsDir, name: 'main', create: false } },
+          { path: '/api/vcs/commit', body: { path: sebWsDir, message: 'test' } },
+          { path: '/api/vcs/pull', body: { path: sebWsDir } },
+          { path: '/api/vcs/push', body: { path: sebWsDir } },
+        ]) {
+          const r = await fetch(`${muBase}${vcsEp.path}`, {
+            method: 'POST',
+            headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify(vcsEp.body),
+          });
+          assert.equal(r.status, 403, `Expected 403 for member on POST ${vcsEp.path}`);
+        }
+        assert.equal(fs.existsSync(rceMarker), false, 'Host git fsmonitor must NEVER execute!');
+
+        // Write & read inside workspace succeeds
+        const sebFile = path.join(sebWsDir, 'hello.txt');
+        const sebWriteRes = await fetch(`${muBase}/api/files/write`, {
+          method: 'PUT',
+          headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: sebFile, content: 'inside seb workspace\n' }),
+        });
+        assert.equal(sebWriteRes.status, 200);
+        const sebReadRes = await fetch(
+          `${muBase}/api/files/read?path=${encodeURIComponent(sebFile)}`,
+          { headers: { Cookie: sebCookie } }
+        );
+        assert.equal(sebReadRes.status, 200);
+        assert.equal((await sebReadRes.json()).content, 'inside seb workspace\n');
+
+        // Symlink inside workspace pointing outside MUST be rejected with 403!
+        const escapeLink = path.join(sebWsDir, 'escape-etc');
+        fs.symlinkSync('/etc/hostname', escapeLink);
+        for (const badPath of ['../auth.json', '/etc/passwd', escapeLink]) {
+          const rRead = await fetch(
+            `${muBase}/api/files/read?path=${encodeURIComponent(badPath)}`,
+            { headers: { Cookie: sebCookie } }
+          );
+          assert.equal(rRead.status, 403, `Expected 403 on jailed read: ${badPath}`);
+          const rList = await fetch(
+            `${muBase}/api/files/list?path=${encodeURIComponent(badPath)}`,
+            { headers: { Cookie: sebCookie } }
+          );
+          assert.equal(rList.status, 403, `Expected 403 on jailed list: ${badPath}`);
+          const rWrite = await fetch(`${muBase}/api/files/write`, {
+            method: 'PUT',
+            headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: badPath, content: 'pwn' }),
+          });
+          assert.equal(rWrite.status, 403, `Expected 403 on jailed write: ${badPath}`);
+        }
+
+        // 7. Fail-closed Docker sandbox -> 503 when Docker unavailable; hardened run flags when available
+        const failClosedRes = await fetch(`${muBase}/api/sessions`, {
+          method: 'POST',
+          headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Seb Shell' }),
+        });
+        assert.equal(failClosedRes.status, 503);
+
+        // Enable mock Docker -> verify hardened flags & isolated session creation
+        dockerAvailable = true;
+        await mockSandbox.getDockerStatus({ refresh: true });
+        const sebCreateRes = await fetch(`${muBase}/api/sessions`, {
+          method: 'POST',
+          headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Seb Sandbox' }),
+        });
+        assert.equal(sebCreateRes.status, 201);
+        const sebSess = (await sebCreateRes.json()).session;
+        assert.equal(sebSess.ownerId, sebUserId);
+        assert.equal(sebSess.sandboxUser, 'seb');
+        assert.equal(sebSess.shell, 'sandbox:bash');
+
+        const runCall = dockerCalls.find((args) => args[0] === 'run');
+        assert.ok(runCall, 'Expected docker run to be invoked');
+        assert.ok(runCall.includes('--cap-drop=ALL'));
+        assert.ok(runCall.includes('no-new-privileges:true'));
+        assert.ok(runCall.includes('--memory'));
+        assert.ok(runCall.includes('--cpus'));
+        assert.ok(runCall.includes('--pids-limit'));
+        assert.ok(runCall.includes(`${sebWsDir}:/workspace:rw`));
+
+        // Admin's /api/sessions still only shows Admin's session, NOT Seb's
+        const adminSessList = await (
+          await fetch(`${muBase}/api/sessions`, { headers: { Cookie: legacyAdminCookie } })
+        ).json();
+        assert.deepEqual(
+          adminSessList.sessions.map((s) => s.id),
+          [adminSessId]
+        );
+
+        // Admin /api/admin/users lists both users with accurate session counts & containerStatus
+        const adminUsersRes = await fetch(`${muBase}/api/admin/users`, {
+          headers: { Cookie: legacyAdminCookie },
+        });
+        assert.equal(adminUsersRes.status, 200);
+        const adminUsers = await adminUsersRes.json();
+        assert.equal(adminUsers.docker.available, true);
+        const sebRecord = adminUsers.users.find((u) => u.username === 'seb');
+        assert.equal(sebRecord.sessionCount, 1);
+        assert.equal(sebRecord.containerStatus, 'running');
+
+        // Security regression (#124-2): promoting seb to admin -> spawning host session -> demoting back to member
+        // MUST immediately terminate seb's live host PTY sessions!
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/admin/users/${sebUserId}`, {
+              method: 'PATCH',
+              headers: { Cookie: legacyAdminCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ role: 'admin' }),
+            })
+          ).status,
+          200
+        );
+        // Role change from member -> admin terminated seb's sandbox session and stopped sandbox container
+        assert.equal(muServer.ptyManager.countUserSessions(sebUserId), 0);
+        assert.equal(containerStates.get('wt-sandbox-seb'), 'exited');
+
+        const sebHostCreate = await fetch(`${muBase}/api/sessions`, {
+          method: 'POST',
+          headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Seb Temp Host Shell' }),
+        });
+        assert.equal(sebHostCreate.status, 201);
+        const sebHostSessId = (await sebHostCreate.json()).session.id;
+        assert.equal(muServer.ptyManager.countUserSessions(sebUserId), 1);
+
+        // Demote seb back to member -> live host PTY session MUST be killed immediately!
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/admin/users/${sebUserId}`, {
+              method: 'PATCH',
+              headers: { Cookie: legacyAdminCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ role: 'member' }),
+            })
+          ).status,
+          200
+        );
+        assert.equal(muServer.ptyManager.countUserSessions(sebUserId), 0);
+        assert.equal(muServer.ptyManager.getSession(sebHostSessId), null);
+
+        // Re-create a sandbox session so we also test disable killing it & stopping container
+        assert.equal(
+          (
+            await fetch(`${muBase}/api/sessions`, {
+              method: 'POST',
+              headers: { Cookie: sebCookie, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: 'Seb Sandbox 2' }),
+            })
+          ).status,
+          201
+        );
+        assert.equal(muServer.ptyManager.countUserSessions(sebUserId), 1);
+
+        // 8. Disabling seb immediately terminates seb's sessions, stops container, and invalidates cookie (401)
+        const disableRes = await fetch(`${muBase}/api/admin/users/${sebUserId}`, {
+          method: 'PATCH',
+          headers: { Cookie: legacyAdminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ disabled: true }),
+        });
+        assert.equal(disableRes.status, 200);
+        assert.equal(muServer.ptyManager.countUserSessions(sebUserId), 0);
+        assert.equal(containerStates.get('wt-sandbox-seb'), 'exited');
+
+        const postDisableRes = await fetch(`${muBase}/api/sessions`, {
+          headers: { Cookie: sebCookie },
+        });
+        assert.equal(postDisableRes.status, 401);
+
+        // Deleting seb removes passkeys & container
+        const delUserRes = await fetch(`${muBase}/api/admin/users/${sebUserId}`, {
+          method: 'DELETE',
+          headers: { Cookie: legacyAdminCookie },
+        });
+        assert.equal(delUserRes.status, 200);
+        assert.equal(containerStates.has('wt-sandbox-seb'), false);
+      } finally {
+        await muServer.close();
+        fs.rmSync(outerParent, { recursive: true, force: true });
+      }
+    });
+
+    await test('SandboxManager bind-mounts agy strictly :ro without host home/.gemini, supports SANDBOX_AGY_BIN=false, and recreates on restartUserContainer', async () => {
+      const agyTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-agy-sandbox-'));
+      const fakeAgyBin = path.join(agyTestDir, 'fake-agy');
+      fs.writeFileSync(fakeAgyBin, '#!/bin/sh\necho fake-agy\n', { mode: 0o755 });
+      const realAgyBin = fs.realpathSync(fakeAgyBin);
+      const wsRoot = path.join(agyTestDir, 'workspaces');
+
+      const calls = [];
+      const states = new Map();
+      const runner = async (_bin, args) => {
+        calls.push(args);
+        if (args[0] === 'info') return { stdout: '29.1.0\n', stderr: '' };
+        if (args[0] === 'inspect') {
+          const cname = args[args.length - 1];
+          const st = states.get(cname);
+          if (!st) throw new Error(`No such object: ${cname}`);
+          return { stdout: `${st}\n`, stderr: '' };
+        }
+        if (args[0] === 'run') {
+          const nameIdx = args.indexOf('--name');
+          states.set(args[nameIdx + 1], 'running');
+          return { stdout: 'cid-1\n', stderr: '' };
+        }
+        if (args[0] === 'rm') {
+          states.delete(args[args.length - 1]);
+          return { stdout: `${args[args.length - 1]}\n`, stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      };
+
+      try {
+        // 1. With agyBin configured
+        const smWithAgy = new SandboxManager({
+          workspacesDir: wsRoot,
+          agyBin: fakeAgyBin,
+          runner,
+        });
+        const status1 = await smWithAgy.getDockerStatus({ refresh: true });
+        assert.equal(status1.available, true);
+        assert.equal(status1.agyShared, true);
+
+        await smWithAgy.ensureUserContainer('seb');
+        const sebWs = smWithAgy.getUserWorkspaceDir('seb');
+        const runArgs1 = calls.find((a) => a[0] === 'run');
+        assert.ok(runArgs1, 'Expected docker run call');
+
+        // Extract every -v mount passed to docker run
+        const mounts1 = [];
+        for (let i = 0; i < runArgs1.length; i += 1) {
+          if (runArgs1[i] === '-v') mounts1.push(runArgs1[i + 1]);
+        }
+        assert.deepEqual(mounts1, [
+          `${sebWs}:/workspace:rw`,
+          `${realAgyBin}:/usr/local/bin/agy:ro`,
+        ]);
+        // Never mount host /home/ or .gemini or .config
+        assert.ok(
+          mounts1.every(
+            (m) => !m.includes('.gemini') && !m.includes('.config') && !m.startsWith('/home/')
+          ),
+          `Unexpected host mount in sandbox: ${JSON.stringify(mounts1)}`
+        );
+        // Must isolate HOME=/workspace
+        assert.ok(runArgs1.includes('HOME=/workspace'));
+
+        // 2. restartUserContainer recreates container (rm -f then run)
+        calls.length = 0;
+        const restarted = await smWithAgy.restartUserContainer('seb');
+        assert.equal(restarted.status, 'running');
+        const rmIdx = calls.findIndex((a) => a[0] === 'rm' && a.includes('-f'));
+        const rerunIdx = calls.findIndex((a) => a[0] === 'run');
+        assert.ok(rmIdx !== -1 && rerunIdx > rmIdx, 'Expected rm -f followed by docker run on restart');
+
+        // 3. SANDBOX_AGY_BIN=false disables the bind-mount cleanly
+        calls.length = 0;
+        states.clear();
+        const smNoAgy = new SandboxManager({
+          workspacesDir: wsRoot,
+          agyBin: 'false',
+          runner,
+        });
+        const status2 = await smNoAgy.getDockerStatus({ refresh: true });
+        assert.equal(status2.agyShared, false);
+
+        await smNoAgy.ensureUserContainer('seb');
+        const runArgs2 = calls.find((a) => a[0] === 'run');
+        const mounts2 = [];
+        for (let i = 0; i < runArgs2.length; i += 1) {
+          if (runArgs2[i] === '-v') mounts2.push(runArgs2[i + 1]);
+        }
+        assert.deepEqual(mounts2, [`${sebWs}:/workspace:rw`]);
+      } finally {
+        fs.rmSync(agyTestDir, { recursive: true, force: true });
       }
     });
 

@@ -122,12 +122,14 @@ export class PtyManager {
   constructor({
     maxScrollbackBytes = MAX_SCROLLBACK_BYTES,
     sessionStore = null,
+    sandboxManager = null,
     persistDebounceMs = 1500,
     persistMaxWaitMs = 3000,
   } = {}) {
     this.sessions = new Map();
     this.maxScrollbackBytes = maxScrollbackBytes;
     this.sessionStore = sessionStore;
+    this.sandboxManager = sandboxManager;
     this.persistDebounceMs = persistDebounceMs;
     this.persistMaxWaitMs = persistMaxWaitMs;
 
@@ -145,8 +147,15 @@ export class PtyManager {
     return Boolean(this.sessionStore && this.sessionStore.connected);
   }
 
+  _getOwnedRecord(id, ownerId = null) {
+    const record = this.sessions.get(id);
+    if (!record) return null;
+    if (ownerId && record.ownerId !== ownerId) return null;
+    return record;
+  }
+
   _refreshLiveCwd(record) {
-    if (record.status === 'running' && !record.tmuxSession && record.pid) {
+    if (record.status === 'running' && !record.tmuxSession && !record.sandboxUser && record.pid) {
       record.cwd = readLiveCwd(record.pid, record.cwd);
     }
     return record.cwd;
@@ -156,6 +165,8 @@ export class PtyManager {
     this._refreshLiveCwd(record);
     return {
       id: record.id,
+      ownerId: record.ownerId,
+      sandboxUser: record.sandboxUser ?? null,
       name: record.name,
       shell: record.shell,
       cwd: record.cwd,
@@ -176,6 +187,8 @@ export class PtyManager {
     this._refreshLiveCwd(record);
     return {
       id: record.id,
+      ownerId: record.ownerId || 'admin',
+      sandboxUser: record.sandboxUser ?? null,
       name: record.name,
       shell: record.shell,
       cwd: record.cwd,
@@ -258,9 +271,10 @@ export class PtyManager {
     this._persistTimers.set(id, timer);
   }
 
-  _nextOrder() {
+  _nextOrder(ownerId = null) {
     let maxOrder = -1;
     for (const record of this.sessions.values()) {
+      if (ownerId && record.ownerId !== ownerId) continue;
       if (typeof record.order === 'number' && record.order > maxOrder) {
         maxOrder = record.order;
       }
@@ -286,13 +300,29 @@ export class PtyManager {
     }
   }
 
-  _spawnPtyProcess({ shell, tmuxSession, cwd, cols, rows, allowShellFallback = false }) {
+  _spawnPtyProcess({
+    shell,
+    tmuxSession,
+    cwd,
+    cols,
+    rows,
+    allowShellFallback = false,
+    execSpec = null,
+  }) {
     let resolvedTmux = null;
     let file;
     let args = [];
     let shellLabel;
 
-    if (tmuxSession !== undefined && tmuxSession !== null && String(tmuxSession).trim() !== '') {
+    if (execSpec && typeof execSpec.file === 'string') {
+      file = execSpec.file;
+      args = Array.isArray(execSpec.args) ? execSpec.args : [];
+      shellLabel = execSpec.shellLabel || 'sandbox:bash';
+    } else if (
+      tmuxSession !== undefined &&
+      tmuxSession !== null &&
+      String(tmuxSession).trim() !== ''
+    ) {
       const candidate = String(tmuxSession).trim();
       if (candidate.length > 64 || !TMUX_NAME_RE.test(candidate)) {
         throw Object.assign(
@@ -379,9 +409,14 @@ export class PtyManager {
       const doc = docs[i];
       if (!doc?.id || this.sessions.has(doc.id)) continue;
 
+      const ownerId = typeof doc.ownerId === 'string' && doc.ownerId ? doc.ownerId : 'admin';
+      const sandboxUser =
+        typeof doc.sandboxUser === 'string' && doc.sandboxUser ? doc.sandboxUser : null;
       const cols = clamp(doc.cols, 20, 500, 100);
       const rows = clamp(doc.rows, 5, 200, 30);
-      const cwd = resolveCwd(doc.cwd);
+      const cwd = sandboxUser && this.sandboxManager
+        ? this.sandboxManager.ensureUserWorkspaceDir(sandboxUser)
+        : resolveCwd(doc.cwd);
       const scrollback = trimScrollback(
         typeof doc.scrollback === 'string' ? doc.scrollback : '',
         this.maxScrollbackBytes
@@ -392,21 +427,40 @@ export class PtyManager {
       const name =
         typeof doc.name === 'string' && doc.name.trim()
           ? doc.name.trim()
-          : this.nextAvailableConsoleName();
+          : this.nextAvailableConsoleName(ownerId);
 
       if (doc.status === 'running') {
         try {
-          const { ptyProcess, shellLabel, tmuxSession } = this._spawnPtyProcess({
-            shell: doc.shell,
-            tmuxSession: doc.tmuxSession,
-            cwd,
-            cols,
-            rows,
-            allowShellFallback: true,
-          });
+          let spawnOpts;
+          if (sandboxUser) {
+            // Fail closed: NEVER spawn a member sandbox session on the host shell!
+            if (!this.sandboxManager) {
+              throw new Error('Sandbox manager unavailable');
+            }
+            await this.sandboxManager.ensureUserContainer(sandboxUser);
+            const execSpec = this.sandboxManager.buildPtyExecSpec(sandboxUser, {
+              cwd: doc.cwd || '/workspace',
+              cols,
+              rows,
+            });
+            spawnOpts = { execSpec, cwd, cols, rows };
+          } else {
+            spawnOpts = {
+              shell: doc.shell,
+              tmuxSession: doc.tmuxSession,
+              cwd,
+              cols,
+              rows,
+              allowShellFallback: true,
+            };
+          }
+
+          const { ptyProcess, shellLabel, tmuxSession } = this._spawnPtyProcess(spawnOpts);
 
           const record = {
             id: doc.id,
+            ownerId,
+            sandboxUser,
             name,
             shell: shellLabel,
             cwd,
@@ -442,8 +496,15 @@ export class PtyManager {
 
       const exitedRecord = {
         id: doc.id,
+        ownerId,
+        sandboxUser,
         name,
-        shell: typeof doc.shell === 'string' && doc.shell ? doc.shell : resolveDefaultShell(),
+        shell:
+          typeof doc.shell === 'string' && doc.shell
+            ? doc.shell
+            : sandboxUser
+              ? 'sandbox:bash'
+              : resolveDefaultShell(),
         cwd,
         pid: typeof doc.pid === 'number' ? doc.pid : null,
         cols,
@@ -453,7 +514,7 @@ export class PtyManager {
         status: 'exited',
         exitCode: typeof doc.exitCode === 'number' ? doc.exitCode : null,
         signal: doc.signal ?? null,
-        tmuxSession: doc.tmuxSession ?? null,
+        tmuxSession: sandboxUser ? null : (doc.tmuxSession ?? null),
         order,
         pty: null,
         scrollback,
@@ -472,8 +533,9 @@ export class PtyManager {
     };
   }
 
-  listSessions() {
+  listSessions(ownerId = null) {
     return Array.from(this.sessions.values())
+      .filter((r) => !ownerId || r.ownerId === ownerId)
       .sort((a, b) => {
         const orderDiff = (a.order ?? 0) - (b.order ?? 0);
         if (orderDiff !== 0) return orderDiff;
@@ -482,14 +544,23 @@ export class PtyManager {
       .map((r) => this._serialize(r));
   }
 
-  getSession(id) {
-    const record = this.sessions.get(id);
+  countUserSessions(ownerId) {
+    let count = 0;
+    for (const r of this.sessions.values()) {
+      if (r.ownerId === ownerId) count += 1;
+    }
+    return count;
+  }
+
+  getSession(id, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     return record ? this._serialize(record) : null;
   }
 
-  nextAvailableConsoleName() {
+  nextAvailableConsoleName(ownerId = null) {
     const usedNames = new Set();
     for (const record of this.sessions.values()) {
+      if (ownerId && record.ownerId !== ownerId) continue;
       if (typeof record.name === 'string') {
         usedNames.add(record.name.trim().toLowerCase());
       }
@@ -502,6 +573,10 @@ export class PtyManager {
   }
 
   createSession(options = {}) {
+    const ownerId =
+      typeof options.ownerId === 'string' && options.ownerId ? options.ownerId : 'admin';
+    const sandboxUser =
+      typeof options.sandboxUser === 'string' && options.sandboxUser ? options.sandboxUser : null;
     const cols = clamp(options.cols, 20, 500, 100);
     const rows = clamp(options.rows, 5, 200, 30);
     const cwd = resolveCwd(options.cwd);
@@ -512,16 +587,19 @@ export class PtyManager {
       cwd,
       cols,
       rows,
+      execSpec: options.execSpec || null,
     });
 
     const id = crypto.randomBytes(6).toString('hex');
     const customName = typeof options.name === 'string' ? options.name.trim() : '';
     const name =
-      customName || (tmuxSession ? `tmux: ${tmuxSession}` : this.nextAvailableConsoleName());
+      customName || (tmuxSession ? `tmux: ${tmuxSession}` : this.nextAvailableConsoleName(ownerId));
 
     const now = new Date().toISOString();
     const record = {
       id,
+      ownerId,
+      sandboxUser,
       name,
       shell: shellLabel,
       cwd,
@@ -534,7 +612,7 @@ export class PtyManager {
       exitCode: null,
       signal: null,
       tmuxSession,
-      order: this._nextOrder(),
+      order: this._nextOrder(ownerId),
       pty: ptyProcess,
       scrollback: '',
       clients: new Set(),
@@ -547,8 +625,8 @@ export class PtyManager {
     return this._serialize(record);
   }
 
-  renameSession(id, name) {
-    const record = this.sessions.get(id);
+  renameSession(id, name, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     if (!record) return null;
     const trimmed = typeof name === 'string' ? name.trim() : '';
     if (!trimmed || trimmed.length > 100) {
@@ -567,17 +645,18 @@ export class PtyManager {
     return this._serialize(record);
   }
 
-  reorderSessions(orderedIds) {
+  reorderSessions(orderedIds, ownerId = null) {
     if (!Array.isArray(orderedIds)) {
       throw Object.assign(new Error('ids must be an array of session IDs'), { statusCode: 400 });
     }
 
-    const currentSorted = this.listSessions().map((s) => s.id);
+    const currentSorted = this.listSessions(ownerId).map((s) => s.id);
+    const ownedSet = new Set(currentSorted);
     const fullOrder = [];
     const seen = new Set();
 
     for (const rawId of orderedIds) {
-      if (typeof rawId === 'string' && this.sessions.has(rawId) && !seen.has(rawId)) {
+      if (typeof rawId === 'string' && ownedSet.has(rawId) && !seen.has(rawId)) {
         fullOrder.push(rawId);
         seen.add(rawId);
       }
@@ -597,11 +676,11 @@ export class PtyManager {
     });
 
     this._enqueueWrite(() => this.sessionStore.updateOrder(fullOrder));
-    return this.listSessions();
+    return this.listSessions(ownerId);
   }
 
-  deleteSession(id) {
-    const record = this.sessions.get(id);
+  deleteSession(id, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     if (!record) return false;
 
     this._cancelPersistTimer(id);
@@ -633,8 +712,46 @@ export class PtyManager {
     return true;
   }
 
-  attachClient(id, ws) {
-    const record = this.sessions.get(id);
+  terminateUserSessions(ownerId) {
+    if (!ownerId) return 0;
+    const targetIds = [];
+    for (const [id, record] of this.sessions.entries()) {
+      if (record.ownerId === ownerId) {
+        targetIds.push(id);
+      }
+    }
+    for (const id of targetIds) {
+      const record = this.sessions.get(id);
+      if (!record) continue;
+      this._cancelPersistTimer(id);
+      record._detachedForShutdown = true;
+      for (const ws of record.clients) {
+        try {
+          ws.close(4403, 'Session terminated');
+        } catch {
+          // ignore
+        }
+      }
+      record.clients.clear();
+      if (record.status === 'running' && record.pty) {
+        try {
+          record.pty.kill('SIGHUP');
+        } catch {
+          try {
+            record.pty.kill();
+          } catch {
+            // already exited
+          }
+        }
+      }
+      this.sessions.delete(id);
+    }
+    this._enqueueWrite(() => this.sessionStore.deleteByOwner(ownerId));
+    return targetIds.length;
+  }
+
+  attachClient(id, ws, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     if (!record) return null;
     record.clients.add(ws);
     return {
@@ -649,8 +766,8 @@ export class PtyManager {
     record.clients.delete(ws);
   }
 
-  writeInput(id, data) {
-    const record = this.sessions.get(id);
+  writeInput(id, data, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     if (!record || record.status !== 'running' || !record.pty) return false;
     if (typeof data !== 'string' || data.length === 0) return true;
     record.lastActivityAt = new Date().toISOString();
@@ -658,8 +775,8 @@ export class PtyManager {
     return true;
   }
 
-  resize(id, cols, rows) {
-    const record = this.sessions.get(id);
+  resize(id, cols, rows, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     if (!record || record.status !== 'running' || !record.pty) return false;
     const nextCols = clamp(cols, 20, 500, record.cols);
     const nextRows = clamp(rows, 5, 200, record.rows);
@@ -678,8 +795,8 @@ export class PtyManager {
     }
   }
 
-  clearScrollback(id) {
-    const record = this.sessions.get(id);
+  clearScrollback(id, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     if (!record) return false;
     record.scrollback = '';
     this._cancelPersistTimer(id);
@@ -692,8 +809,8 @@ export class PtyManager {
     return true;
   }
 
-  getTranscript(id) {
-    const record = this.sessions.get(id);
+  getTranscript(id, ownerId = null) {
+    const record = this._getOwnedRecord(id, ownerId);
     if (!record) return null;
     return {
       name: record.name,

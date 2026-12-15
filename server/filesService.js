@@ -84,6 +84,78 @@ export function resolveUserPath(requestedPath, { defaultToHome = true } = {}) {
   return path.resolve(raw);
 }
 
+export async function resolveJailedPath(
+  requestedPath,
+  rootJail = null,
+  { defaultToHome = true } = {}
+) {
+  if (!rootJail) {
+    return resolveUserPath(requestedPath, { defaultToHome });
+  }
+
+  const jailAbs = path.resolve(rootJail);
+  let realJail;
+  try {
+    realJail = await fs.realpath(jailAbs);
+  } catch (err) {
+    throw mapFsError(err, `Workspace directory not found: ${jailAbs}`);
+  }
+
+  const raw =
+    requestedPath === undefined || requestedPath === null ? '' : String(requestedPath).trim();
+  if (raw.includes('\0')) {
+    throw createHttpError(400, 'Invalid path');
+  }
+
+  let candidate;
+  if (!raw || raw === '~') {
+    if (!defaultToHome && !raw) {
+      throw createHttpError(400, 'Path is required');
+    }
+    candidate = realJail;
+  } else if (raw.startsWith('~/')) {
+    candidate = path.resolve(realJail, raw.slice(2));
+  } else if (raw === '/workspace' || raw.startsWith('/workspace/')) {
+    const sub = raw.slice('/workspace'.length).replace(/^\/+/, '');
+    candidate = sub ? path.resolve(realJail, sub) : realJail;
+  } else if (path.isAbsolute(raw)) {
+    candidate = path.resolve(raw);
+  } else {
+    candidate = path.resolve(realJail, raw);
+  }
+
+  // First check lexical containment
+  const lexRel = path.relative(realJail, candidate);
+  if (lexRel.startsWith('..') || path.isAbsolute(lexRel)) {
+    throw createHttpError(403, 'Access denied: path is outside your workspace');
+  }
+
+  // Then check symlink/realpath containment walking up to nearest existing ancestor
+  let probe = candidate;
+  const trailing = [];
+  while (true) {
+    try {
+      const realProbe = await fs.realpath(probe);
+      const relCheck = path.relative(realJail, realProbe);
+      if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        throw createHttpError(403, 'Access denied: path escapes your workspace');
+      }
+      return trailing.length > 0 ? path.join(realProbe, ...trailing.reverse()) : realProbe;
+    } catch (err) {
+      if (err?.statusCode) throw err;
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        throw mapFsError(err, `Path not found: ${candidate}`);
+      }
+      const parent = path.dirname(probe);
+      if (parent === probe) {
+        throw createHttpError(403, 'Access denied: path is outside your workspace');
+      }
+      trailing.push(path.basename(probe));
+      probe = parent;
+    }
+  }
+}
+
 export function validateRef(ref) {
   const trimmed = ref === undefined || ref === null ? '' : String(ref).trim();
   if (!trimmed) return '';
@@ -160,9 +232,23 @@ async function existsPath(target) {
   }
 }
 
-export async function detectVcsRepo(startDir) {
+export async function detectVcsRepo(startDir, { rootJail = null } = {}) {
   let current = path.resolve(startDir);
+  let stopDir = null;
+  if (rootJail) {
+    try {
+      stopDir = await fs.realpath(path.resolve(rootJail));
+    } catch {
+      stopDir = path.resolve(rootJail);
+    }
+  }
   while (true) {
+    if (stopDir) {
+      const rel = path.relative(stopDir, current);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        return { repoRoot: null, vcs: null };
+      }
+    }
     // Prefer git when .git exists (including colocated jj+git repos) so all operations stay read-only
     // and reflect both staged/unstaged working changes and commit history accurately.
     if (await existsPath(path.join(current, '.git'))) {
@@ -170,6 +256,9 @@ export async function detectVcsRepo(startDir) {
     }
     if (await existsPath(path.join(current, '.jj'))) {
       return { repoRoot: current, vcs: 'jj' };
+    }
+    if (stopDir && current === stopDir) {
+      return { repoRoot: null, vcs: null };
     }
     const parent = path.dirname(current);
     if (parent === current) {
@@ -208,8 +297,20 @@ function escapeJjFilesetPath(relPosix) {
   return `root-file:"${escaped}"`;
 }
 
-export async function listDirectory(requestedPath, { showHidden = false } = {}) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: true });
+export async function listDirectory(
+  requestedPath,
+  { showHidden = false, rootJail = null } = {}
+) {
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: true });
+
+  let realJail = null;
+  if (rootJail) {
+    try {
+      realJail = await fs.realpath(path.resolve(rootJail));
+    } catch {
+      realJail = path.resolve(rootJail);
+    }
+  }
 
   let dirStat;
   try {
@@ -271,8 +372,12 @@ export async function listDirectory(requestedPath, { showHidden = false } = {}) 
   });
 
   const parent = path.dirname(resolved);
-  const parentPath = parent === resolved ? null : parent;
-  const { repoRoot, vcs } = await detectVcsRepo(resolved);
+  const parentPath =
+    parent === resolved || (realJail && resolved === realJail) ? null : parent;
+  // Never run host-side VCS detection inside a jailed member workspace (prevents .git/config host RCE)
+  const { repoRoot, vcs } = realJail
+    ? { repoRoot: null, vcs: null }
+    : await detectVcsRepo(resolved, { rootJail: null });
 
   return {
     path: resolved,
@@ -284,8 +389,11 @@ export async function listDirectory(requestedPath, { showHidden = false } = {}) 
   };
 }
 
-export async function readFileContent(requestedPath, { maxBytes = DEFAULT_MAX_FILE_BYTES } = {}) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: false });
+export async function readFileContent(
+  requestedPath,
+  { maxBytes = DEFAULT_MAX_FILE_BYTES, rootJail = null } = {}
+) {
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false });
   const effectiveMax = Math.max(
     1,
     Math.min(MAX_ALLOWED_FILE_BYTES, Number.isFinite(Number(maxBytes)) ? Math.floor(Number(maxBytes)) : DEFAULT_MAX_FILE_BYTES)
@@ -1022,8 +1130,11 @@ async function getJjDiffSummary(repoRoot, { ref, limit }) {
   };
 }
 
-export async function getDiffSummary(requestedPath, { ref = '', limit = 25 } = {}) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: true });
+export async function getDiffSummary(
+  requestedPath,
+  { ref = '', limit = 25, rootJail = null } = {}
+) {
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: true });
   const validatedRef = validateRef(ref);
   const clampedLimit = Math.max(
     1,
@@ -1037,7 +1148,7 @@ export async function getDiffSummary(requestedPath, { ref = '', limit = 25 } = {
     throw mapFsError(err, `Path not found: ${resolved}`);
   }
   const startDir = st.isDirectory() ? resolved : path.dirname(resolved);
-  const { repoRoot, vcs } = await detectVcsRepo(startDir);
+  const { repoRoot, vcs } = await detectVcsRepo(startDir, { rootJail });
 
   if (!repoRoot || !vcs) {
     return {
@@ -1158,8 +1269,11 @@ async function synthesizeUntrackedFileDiff(repoRoot, relPosix, absPath) {
   };
 }
 
-export async function getFileDiff(requestedPath, { file, ref = '', context = 3, scope = 'all' } = {}) {
-  const resolved = resolveUserPath(requestedPath, { defaultToHome: true });
+export async function getFileDiff(
+  requestedPath,
+  { file, ref = '', context = 3, scope = 'all', rootJail = null } = {}
+) {
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: true });
   const validatedRef = validateRef(ref);
   const clampedContext = Math.max(
     0,
@@ -1178,7 +1292,7 @@ export async function getFileDiff(requestedPath, { file, ref = '', context = 3, 
     throw mapFsError(err, `Path not found: ${resolved}`);
   }
   const startDir = st.isDirectory() ? resolved : path.dirname(resolved);
-  const { repoRoot, vcs } = await detectVcsRepo(startDir);
+  const { repoRoot, vcs } = await detectVcsRepo(startDir, { rootJail });
 
   if (!repoRoot || !vcs) {
     throw createHttpError(400, 'Directory is not inside a git or jj repository');

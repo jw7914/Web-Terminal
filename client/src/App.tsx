@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Terminal, Plus, AlertCircle, X, RefreshCw } from 'lucide-react';
-import { api, setUnauthorizedHandler } from './api';
+import { ApiError, api, setUnauthorizedHandler } from './api';
 import type {
   AuthStatus,
   CreateSessionInput,
@@ -46,6 +46,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { PasteModal } from './components/PasteModal';
 import { AuthGate } from './components/AuthGate';
 import { PasskeysModal } from './components/PasskeysModal';
+import { UsersModal } from './components/UsersModal';
 
 const STORAGE_THEME_KEY = 'termocean_theme';
 const STORAGE_FONT_KEY = 'termocean_font_size';
@@ -54,24 +55,44 @@ const STORAGE_SESSION_ORDER_KEY = 'web_terminal_session_order';
 const STORAGE_EXPLORER_SPLIT_RATIO_KEY = 'termocean_explorer_split_ratio';
 const STORAGE_PANE_TREE_KEY = 'termocean_pane_tree';
 
-function loadSavedPaneTree(): PaneNode | null {
+function getPaneTreeStorageKey(userId?: string | null): string {
+  return userId ? `${STORAGE_PANE_TREE_KEY}_${userId}` : STORAGE_PANE_TREE_KEY;
+}
+
+function loadSavedPaneTree(userId?: string | null): PaneNode | null {
   try {
-    return deserializePaneTree(localStorage.getItem(STORAGE_PANE_TREE_KEY));
+    const scoped = deserializePaneTree(localStorage.getItem(getPaneTreeStorageKey(userId)));
+    if (scoped) return scoped;
+    if (!userId) {
+      return deserializePaneTree(localStorage.getItem(STORAGE_PANE_TREE_KEY));
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function savePaneTree(root: PaneNode | null): void {
+function savePaneTree(root: PaneNode | null, userId?: string | null): void {
   try {
+    const key = getPaneTreeStorageKey(userId);
     if (!root) {
-      localStorage.removeItem(STORAGE_PANE_TREE_KEY);
+      localStorage.removeItem(key);
     } else {
-      localStorage.setItem(STORAGE_PANE_TREE_KEY, serializePaneTree(root));
+      localStorage.setItem(key, serializePaneTree(root));
     }
   } catch {
     // ignore
   }
+}
+
+function formatSessionCreateError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && err.status === 503) {
+    return (
+      err.message ||
+      'Docker sandbox is currently unavailable. Ask your server administrator to enable Docker access.'
+    );
+  }
+  return err instanceof Error ? err.message : fallback;
 }
 
 function loadSavedExplorerSplitRatio(): number {
@@ -218,6 +239,7 @@ export const App: React.FC = () => {
   const [confirmDeleteSession, setConfirmDeleteSession] = useState<SessionInfo | null>(null);
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [passkeysModalOpen, setPasskeysModalOpen] = useState(false);
+  const [usersModalOpen, setUsersModalOpen] = useState(false);
 
   // Refs
   const paneHandlesRef = useRef<Map<string, TerminalPaneHandle>>(new Map());
@@ -244,6 +266,12 @@ export const App: React.FC = () => {
   const isAuthorized =
     authStatus !== null && (!authStatus.authRequired || authStatus.authenticated);
   isAuthorizedRef.current = isAuthorized;
+
+  const currentUser = authStatus?.currentUser ?? null;
+  const currentUserId = currentUser?.id ?? null;
+  const isMember = currentUser?.role === 'member' || system?.mode === 'sandbox';
+  const isAdmin = currentUser?.role === 'admin';
+  const workspaceRoot = system?.workspaceRoot ?? null;
 
   const leaves = useMemo(() => listLeaves(paneTree), [paneTree]);
   const paneCount = leaves.length;
@@ -284,11 +312,11 @@ export const App: React.FC = () => {
     }, 35);
   }, []);
 
-  // Persist pane tree layout whenever it changes
+  // Persist pane tree layout whenever it changes (scoped per user)
   useEffect(() => {
     if (!isAuthorized || initialLoading) return;
-    savePaneTree(paneTree);
-  }, [isAuthorized, initialLoading, paneTree]);
+    savePaneTree(paneTree, currentUserId);
+  }, [isAuthorized, initialLoading, paneTree, currentUserId]);
 
   const activePaneStatus = activeSessionId ? paneStatuses[activeSessionId] ?? null : null;
 
@@ -339,6 +367,7 @@ export const App: React.FC = () => {
     bootstrappedRef.current = false;
     setInitialLoading(true);
     setBannerError(null);
+    setSystem(null);
     setSessions([]);
     setServices(null);
     setServicesLoading(false);
@@ -354,6 +383,7 @@ export const App: React.FC = () => {
     setConfirmDeleteSession(null);
     setPasteModalOpen(false);
     setPasskeysModalOpen(false);
+    setUsersModalOpen(false);
   }, []);
 
   const handleUnauthorized = useCallback(() => {
@@ -457,8 +487,10 @@ export const App: React.FC = () => {
 
     let cancelled = false;
     setInitialLoading(true);
-    // Fetch optional Flame service discovery in parallel without blocking terminal bootstrap
-    void fetchServices(false);
+    // Fetch optional Flame service discovery for admins without blocking terminal bootstrap
+    if (currentUser?.role !== 'member') {
+      void fetchServices(false);
+    }
     (async () => {
       try {
         const [, initialSessions] = await Promise.all([
@@ -470,7 +502,7 @@ export const App: React.FC = () => {
 
         if (initialSessions && initialSessions.length > 0) {
           const validIds = initialSessions.map((s) => s.id);
-          const restored = reconcilePaneTree(loadSavedPaneTree(), validIds);
+          const restored = reconcilePaneTree(loadSavedPaneTree(currentUserId), validIds);
           if (restored) {
             const firstLeaf = listLeaves(restored)[0];
             setPaneTree(restored);
@@ -500,7 +532,7 @@ export const App: React.FC = () => {
           } catch (err) {
             if (!cancelled && isAuthorizedRef.current) {
               setBannerError(
-                err instanceof Error ? err.message : 'Unable to start initial terminal session'
+                formatSessionCreateError(err, 'Unable to start initial terminal session')
               );
             }
           }
@@ -513,7 +545,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isAuthorized, fetchSystem, fetchSessions, fetchServices]);
+  }, [isAuthorized, currentUser?.role, currentUserId, fetchSystem, fetchSessions, fetchServices]);
 
   // Poll telemetry every 3 seconds when authorized
   useEffect(() => {
@@ -529,18 +561,18 @@ export const App: React.FC = () => {
     if (!isAuthorized) return;
     const sessTimer = window.setInterval(() => {
       void fetchSessions();
-      if (servicesRef.current === null && !servicesLoadingRef.current) {
+      if (currentUser?.role !== 'member' && servicesRef.current === null && !servicesLoadingRef.current) {
         void fetchServices(false);
       }
     }, 8000);
     return () => {
       window.clearInterval(sessTimer);
     };
-  }, [isAuthorized, fetchSessions, fetchServices]);
+  }, [isAuthorized, currentUser?.role, fetchSessions, fetchServices]);
 
   // Periodically refresh Flame services every 60 seconds when enabled so live status dots stay fresh
   useEffect(() => {
-    if (!isAuthorized) return;
+    if (!isAuthorized || currentUser?.role === 'member') return;
     const svcTimer = window.setInterval(() => {
       if (servicesRef.current?.enabled && !servicesLoadingRef.current) {
         void fetchServices(false);
@@ -549,7 +581,7 @@ export const App: React.FC = () => {
     return () => {
       window.clearInterval(svcTimer);
     };
-  }, [isAuthorized, fetchServices]);
+  }, [isAuthorized, currentUser?.role, fetchServices]);
 
   // Sync browser fullscreen events
   useEffect(() => {
@@ -891,6 +923,10 @@ export const App: React.FC = () => {
             delete payload.name;
           }
         }
+        if (isMember) {
+          delete payload.shell;
+          delete payload.tmuxSession;
+        }
         const created = await api.createSession(payload);
         setSessions((prev) => {
           if (prev.some((s) => s.id === created.id)) return prev;
@@ -937,11 +973,11 @@ export const App: React.FC = () => {
         }
         return created;
       } catch (err) {
-        setBannerError(err instanceof Error ? err.message : 'Failed to create session');
+        setBannerError(formatSessionCreateError(err, 'Failed to create session'));
         throw err;
       }
     },
-    [explorerSplit, focusPaneById]
+    [explorerSplit, focusPaneById, isMember]
   );
 
   const handleQuickCreateSession = useCallback(() => {
@@ -1126,7 +1162,7 @@ export const App: React.FC = () => {
         } catch (err) {
           creationFailed = true;
           setBannerError(
-            err instanceof Error ? err.message : 'Failed to create session for layout preset'
+            formatSessionCreateError(err, 'Failed to create session for layout preset')
           );
           break;
         }
@@ -1182,7 +1218,13 @@ export const App: React.FC = () => {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      if (newModalOpen || confirmDeleteSession !== null || pasteModalOpen || passkeysModalOpen) {
+      if (
+        newModalOpen ||
+        confirmDeleteSession !== null ||
+        pasteModalOpen ||
+        passkeysModalOpen ||
+        usersModalOpen
+      ) {
         return;
       }
       if (isNonXtermEditable(e.target)) return;
@@ -1238,6 +1280,7 @@ export const App: React.FC = () => {
     confirmDeleteSession,
     pasteModalOpen,
     passkeysModalOpen,
+    usersModalOpen,
     zoomedPaneId,
     focusPaneById,
     handleToggleZoomPane,
@@ -1520,7 +1563,9 @@ export const App: React.FC = () => {
         onThemeChange={handleThemeChange}
         onDownloadTranscript={handleDownloadTranscript}
         authRequired={authStatus.authRequired}
+        currentUser={currentUser}
         onOpenPasskeysModal={() => setPasskeysModalOpen(true)}
+        onOpenUsersModal={isAdmin ? () => setUsersModalOpen(true) : undefined}
         onSignOut={() => void handleSignOut()}
       />
 
@@ -1625,10 +1670,16 @@ export const App: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-[15px] font-semibold text-white">
-                      No Active Console Session
+                      {isMember && system?.dockerAvailable === false
+                        ? 'Docker Sandbox Unavailable'
+                        : 'No Active Console Session'}
                     </h3>
-                    <p className="text-[12px] text-slate-400 mt-1">
-                      Launch a new shell session to interact with this host.
+                    <p className="text-[12px] text-slate-400 mt-1 max-w-sm">
+                      {isMember && system?.dockerAvailable === false
+                        ? 'Your sandboxed container cannot be started right now because Docker is unavailable on this server. Ask your administrator to start Docker.'
+                        : isMember
+                          ? 'Launch a new sandboxed shell session inside your /workspace container.'
+                          : 'Launch a new shell session to interact with this host.'}
                     </p>
                   </div>
                   <button
@@ -1743,6 +1794,8 @@ export const App: React.FC = () => {
                 isSplitMode={explorerSplit}
                 activeSessionCwd={activeSessionCwd}
                 activeSessionName={activeSessionObj?.name}
+                workspaceRoot={isMember ? workspaceRoot || activeSessionCwd || '/workspace' : null}
+                isMemberSandbox={isMember}
                 onChangeView={handleChangeView}
                 onToggleSplitMode={handleToggleExplorerSplit}
                 onExpandExplorer={handleExpandExplorer}
@@ -1796,6 +1849,28 @@ export const App: React.FC = () => {
           onClose={() => setPasskeysModalOpen(false)}
           onPasskeysChanged={async () => {
             await refreshAuthStatus(false);
+          }}
+        />
+      )}
+
+      {authStatus.authRequired && isAdmin && (
+        <UsersModal
+          open={usersModalOpen}
+          currentUserId={currentUserId}
+          onClose={() => setUsersModalOpen(false)}
+          onLoad={() => api.getAdminUsers()}
+          onCreateInvite={(input) => api.createUserInvite(input)}
+          onRevokeInvite={async (inviteId) => {
+            await api.revokeUserInvite(inviteId);
+          }}
+          onUpdateUser={async (userId, patch) => {
+            await api.updateAdminUser(userId, patch);
+          }}
+          onDeleteUser={async (userId) => {
+            await api.deleteAdminUser(userId);
+          }}
+          onRestartSandbox={async (userId) => {
+            await api.restartUserSandbox(userId);
           }}
         />
       )}

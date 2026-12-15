@@ -15,6 +15,7 @@ import {
   AlertCircle,
   Loader2,
   CheckCircle2,
+  Link2,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AuthStatus, InviteCodeResponse, PasskeyInfo } from '../types';
@@ -50,6 +51,7 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
   const [invite, setInvite] = useState<InviteCodeResponse | null>(null);
   const [generatingInvite, setGeneratingInvite] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [copiedInviteLink, setCopiedInviteLink] = useState(false);
 
   const loadPasskeys = useCallback(async () => {
     setLoading(true);
@@ -71,6 +73,7 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
       setNewName('');
       setInvite(null);
       setCopiedInvite(false);
+      setCopiedInviteLink(false);
       void loadPasskeys();
     }
   }, [open, loadPasskeys]);
@@ -133,6 +136,7 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
     setGeneratingInvite(true);
     setError(null);
     setCopiedInvite(false);
+    setCopiedInviteLink(false);
 
     try {
       const res = await api.createInvite();
@@ -144,12 +148,28 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
     }
   };
 
+  const resolvedInviteLink = invite
+    ? invite.inviteUrl ||
+      (typeof window !== 'undefined'
+        ? `${window.location.origin}/invite/${encodeURIComponent(invite.code)}`
+        : `/invite/${encodeURIComponent(invite.code)}`)
+    : '';
+
   const handleCopyInvite = async () => {
     if (!invite) return;
     const ok = await copyTextToClipboard(invite.code);
     if (ok) {
       setCopiedInvite(true);
       window.setTimeout(() => setCopiedInvite(false), 2000);
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!resolvedInviteLink) return;
+    const ok = await copyTextToClipboard(resolvedInviteLink);
+    if (ok) {
+      setCopiedInviteLink(true);
+      window.setTimeout(() => setCopiedInviteLink(false), 2000);
     }
   };
 
@@ -412,20 +432,25 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
             {invite && (
               <div
                 data-testid="invite-code-box"
-                className="rounded-lg bg-[#0b1220] border border-[#0069ff]/40 p-3 space-y-1.5"
+                className="rounded-lg bg-[#0b1220] border border-[#0069ff]/40 p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <code
-                    data-testid="invite-code-value"
-                    className="font-mono text-[14px] font-semibold tracking-wider text-[#60a5fa] select-all break-all"
-                  >
-                    {invite.code}
-                  </code>
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[#64748b] font-semibold">
+                      Invite Code
+                    </div>
+                    <code
+                      data-testid="invite-code-value"
+                      className="font-mono text-[14px] font-semibold tracking-wider text-[#60a5fa] select-all break-all"
+                    >
+                      {invite.code}
+                    </code>
+                  </div>
                   <button
                     type="button"
                     onClick={() => void handleCopyInvite()}
                     data-testid="copy-invite-btn"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1b2028] hover:bg-[#262d38] border border-[#2d3540] text-[11.5px] font-medium text-[#e2e8f0] shrink-0 transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#1b2028] hover:bg-[#262d38] border border-[#2d3540] text-[11.5px] font-medium text-[#e2e8f0] shrink-0 transition-colors"
                   >
                     {copiedInvite ? (
                       <>
@@ -435,13 +460,47 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5 text-[#94a3b8]" />
-                        Copy
+                        Copy Code
                       </>
                     )}
                   </button>
                 </div>
+
+                <div className="pt-2 border-t border-[#2d3540]/80 flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] uppercase tracking-wider text-[#64748b] font-semibold">
+                      Invite Link
+                    </div>
+                    <code
+                      data-testid="invite-link-value"
+                      className="block font-mono text-[11.5px] text-[#93c5fd] truncate select-all"
+                      title={resolvedInviteLink}
+                    >
+                      {resolvedInviteLink}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyInviteLink()}
+                    data-testid="copy-device-invite-link-btn"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[11.5px] font-semibold shrink-0 transition-colors"
+                  >
+                    {copiedInviteLink ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Link Copied
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="w-3.5 h-3.5" />
+                        Copy Invite Link
+                      </>
+                    )}
+                  </button>
+                </div>
+
                 <p className="text-[11px] text-[#94a3b8]">
-                  Single-use code • Expires in 15 minutes
+                  Single-use invite • Expires in 15 minutes
                   {formatExpiryTime(invite.expiresAt)
                     ? ` (${formatExpiryTime(invite.expiresAt)})`
                     : ''}

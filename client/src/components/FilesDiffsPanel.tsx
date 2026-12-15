@@ -31,6 +31,8 @@ interface FilesDiffsPanelProps {
   isSplitMode: boolean;
   activeSessionCwd: string;
   activeSessionName?: string;
+  workspaceRoot?: string | null;
+  isMemberSandbox?: boolean;
   onChangeView: (view: WorkspaceView) => void;
   onToggleSplitMode: () => void;
   onExpandExplorer: () => void;
@@ -43,15 +45,37 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   isSplitMode,
   activeSessionCwd,
   activeSessionName,
+  workspaceRoot = null,
+  isMemberSandbox = false,
   onChangeView,
   onToggleSplitMode,
   onExpandExplorer,
   onCloseExplorer,
 }) => {
+  const normalizedWorkspaceRoot = useMemo(() => {
+    if (!workspaceRoot) return null;
+    const trimmed = workspaceRoot.trim();
+    if (!trimmed) return null;
+    return trimmed === '/' ? '/' : trimmed.replace(/\/+$/, '');
+  }, [workspaceRoot]);
+
+  const isWithinWorkspaceRoot = useCallback(
+    (candidate: string | null | undefined): boolean => {
+      if (!normalizedWorkspaceRoot) return true;
+      if (!candidate) return false;
+      const clean = candidate === '/' ? '/' : candidate.replace(/\/+$/, '');
+      if (normalizedWorkspaceRoot === '/') return clean.startsWith('/');
+      return clean === normalizedWorkspaceRoot || clean.startsWith(`${normalizedWorkspaceRoot}/`);
+    },
+    [normalizedWorkspaceRoot]
+  );
+
+  const initialPath = activeSessionCwd || normalizedWorkspaceRoot || '';
+
   // Navigation path state
-  const [currentPath, setCurrentPath] = useState<string>(activeSessionCwd || '');
-  const [pathDraft, setPathDraft] = useState<string>(activeSessionCwd || '');
-  const initializedFromCwdRef = useRef<boolean>(Boolean(activeSessionCwd));
+  const [currentPath, setCurrentPath] = useState<string>(initialPath);
+  const [pathDraft, setPathDraft] = useState<string>(initialPath);
+  const initializedFromCwdRef = useRef<boolean>(Boolean(initialPath));
 
   // Files state
   const [showHidden, setShowHidden] = useState<boolean>(false);
@@ -92,14 +116,15 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   const branchesReqSeqRef = useRef(0);
   const diffFileReqSeqRef = useRef(0);
 
-  // Initialize currentPath from activeSessionCwd once available
+  // Initialize currentPath from activeSessionCwd or workspaceRoot once available
   useEffect(() => {
-    if (!initializedFromCwdRef.current && activeSessionCwd) {
+    const preferred = activeSessionCwd || normalizedWorkspaceRoot || '';
+    if (!initializedFromCwdRef.current && preferred) {
       initializedFromCwdRef.current = true;
-      setCurrentPath(activeSessionCwd);
-      setPathDraft(activeSessionCwd);
+      setCurrentPath(preferred);
+      setPathDraft(preferred);
     }
-  }, [activeSessionCwd]);
+  }, [activeSessionCwd, normalizedWorkspaceRoot]);
 
   // Fetch directory listing
   const fetchDirectory = useCallback(async (targetPath: string, hidden: boolean) => {
@@ -398,10 +423,18 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
     [currentPath, onChangeView, fetchFileContent]
   );
 
-  const breadcrumbs = useMemo(
-    () => buildBreadcrumbs(dirData?.path || currentPath),
-    [dirData?.path, currentPath]
-  );
+  const breadcrumbs = useMemo(() => {
+    const raw = buildBreadcrumbs(dirData?.path || currentPath);
+    if (!normalizedWorkspaceRoot) return raw;
+    const filtered = raw.filter((crumb) => isWithinWorkspaceRoot(crumb.path));
+    if (filtered.length === 0) return raw;
+    if (isMemberSandbox && filtered[0].path === normalizedWorkspaceRoot) {
+      return [{ ...filtered[0], label: 'workspace' }, ...filtered.slice(1)];
+    }
+    return filtered;
+  }, [dirData?.path, currentPath, normalizedWorkspaceRoot, isWithinWorkspaceRoot, isMemberSandbox]);
+
+  const canGoUp = Boolean(dirData?.parentPath && isWithinWorkspaceRoot(dirData.parentPath));
 
   const cwdDiffers = Boolean(
     activeSessionCwd && currentPath && activeSessionCwd !== currentPath
@@ -423,10 +456,16 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
         <div className="px-2.5 py-1.5 flex items-center gap-1.5">
           <button
             type="button"
-            disabled={!dirData?.parentPath}
-            onClick={() => dirData?.parentPath && handleNavigateDir(dirData.parentPath)}
+            disabled={!canGoUp}
+            onClick={() => canGoUp && dirData?.parentPath && handleNavigateDir(dirData.parentPath)}
             data-testid="explorer-up-btn"
-            title={dirData?.parentPath ? `Go up to ${dirData.parentPath}` : 'At filesystem root'}
+            title={
+              canGoUp && dirData?.parentPath
+                ? `Go up to ${dirData.parentPath}`
+                : isMemberSandbox
+                  ? 'At workspace root'
+                  : 'At filesystem root'
+            }
             aria-label="Go to parent directory"
             className="h-7 w-7 inline-flex items-center justify-center rounded-md bg-[#0b1017] border border-[#2d3540] text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#1e2634] disabled:opacity-35 disabled:pointer-events-none transition-colors shrink-0"
           >
@@ -444,7 +483,7 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
                   (e.currentTarget as HTMLInputElement).blur();
                 }
               }}
-              placeholder="/path/to/directory"
+              placeholder={isMemberSandbox ? '/workspace' : '/path/to/directory'}
               data-testid="explorer-path-input"
               aria-label="Explorer directory path"
               className="flex-1 min-w-0 h-7 px-2.5 rounded-md bg-[#0b1017] border border-[#2d3540] focus:border-[#0080ff] focus:outline-none font-mono text-[12px] text-[#f1f5f9] placeholder:text-[#64748b] transition-colors"

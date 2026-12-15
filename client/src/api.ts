@@ -5,8 +5,12 @@ import type {
   RegistrationResponseJSON,
 } from '@simplewebauthn/browser';
 import type {
+  AdminUserRecord,
+  AdminUsersResponse,
   AuthStatus,
+  CreatedUserInvite,
   CreateSessionInput,
+  CreateUserInviteInput,
   DiffScope,
   DiffSummaryResponse,
   FileDiffResponse,
@@ -16,11 +20,13 @@ import type {
   FileTailResponse,
   FileWriteResponse,
   InviteCodeResponse,
+  InvitePreviewResponse,
   PasskeyInfo,
   ServicesResponse,
   SessionInfo,
   SystemInfo,
   UnsavedDiffPreviewResponse,
+  UpdateAdminUserInput,
   VcsActionResponse,
   VcsBranchesResponse,
   VcsHunkMode,
@@ -214,6 +220,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+
+  previewInvite: (code: string): Promise<InvitePreviewResponse> => {
+    const params = new URLSearchParams({ code });
+    return request<InvitePreviewResponse>(
+      `/api/auth/invite-preview?${params.toString()}`,
+      undefined,
+      { suppressUnauthorized: true }
+    );
+  },
 
   // Core Host & Session API
   getSystem: (): Promise<SystemInfo> => request<SystemInfo>('/api/system'),
@@ -448,4 +463,42 @@ export const api = {
   // Quick Service Switcher (Flame UI discovery)
   getServices: (refresh = false): Promise<ServicesResponse> =>
     request<ServicesResponse>(refresh ? '/api/services?refresh=1' : '/api/services'),
+
+  // Multi-user Admin API
+  getAdminUsers: (): Promise<AdminUsersResponse> =>
+    request<AdminUsersResponse>('/api/admin/users'),
+
+  createUserInvite: (input: CreateUserInviteInput): Promise<CreatedUserInvite> =>
+    request<CreatedUserInvite>('/api/admin/invites', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  revokeUserInvite: (inviteId: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(`/api/admin/invites/${encodeURIComponent(inviteId)}`, {
+      method: 'DELETE',
+    }),
+
+  updateAdminUser: (
+    userId: string,
+    patch: UpdateAdminUserInput
+  ): Promise<{ user: AdminUserRecord }> =>
+    request<{ user: AdminUserRecord }>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteAdminUser: (userId: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    }),
+
+  restartUserSandbox: (userId: string): Promise<{ ok: boolean; status: string }> =>
+    request<{ ok: boolean; status: string }>(
+      `/api/admin/users/${encodeURIComponent(userId)}/sandbox/restart`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    ),
 };

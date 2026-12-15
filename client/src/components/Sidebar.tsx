@@ -18,9 +18,19 @@ import {
   Download,
   KeyRound,
   LogOut,
+  Users,
+  Box,
+  Shield,
+  AlertTriangle,
 } from 'lucide-react';
 import { TERMINAL_THEME_LIST } from '../themes';
-import type { ServicesResponse, SessionInfo, SystemInfo, TerminalThemeId } from '../types';
+import type {
+  CurrentUserInfo,
+  ServicesResponse,
+  SessionInfo,
+  SystemInfo,
+  TerminalThemeId,
+} from '../types';
 import { basename, formatBytes, formatUptime } from '../utils/format';
 import { ServiceSwitcher } from './ServiceSwitcher';
 
@@ -51,7 +61,9 @@ interface SidebarProps {
   onThemeChange: (themeId: TerminalThemeId) => void;
   onDownloadTranscript: () => void;
   authRequired?: boolean;
+  currentUser?: CurrentUserInfo | null;
   onOpenPasskeysModal?: () => void;
+  onOpenUsersModal?: () => void;
   onSignOut?: () => void;
 }
 
@@ -88,7 +100,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onThemeChange,
   onDownloadTranscript,
   authRequired = false,
+  currentUser = null,
   onOpenPasskeysModal,
+  onOpenUsersModal,
   onSignOut,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -142,19 +156,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setEditValue('');
   };
 
+  const isMemberSandbox = currentUser?.role === 'member' || system?.mode === 'sandbox';
+  const isAdmin = currentUser?.role === 'admin';
+
   const cpuPct = Math.min(100, Math.max(0, Math.round(system?.cpuPercent ?? 0)));
-  const memPct =
-    system && system.memTotalBytes > 0
-      ? Math.min(100, Math.round((system.memUsedBytes / system.memTotalBytes) * 100))
-      : 0;
-  const diskPct =
-    system && system.diskTotalBytes > 0
-      ? Math.min(100, Math.round((system.diskUsedBytes / system.diskTotalBytes) * 100))
-      : 0;
+  const memTotal = system?.memTotalBytes ?? 0;
+  const memUsed = system?.memUsedBytes ?? 0;
+  const memPct = memTotal > 0 ? Math.min(100, Math.round((memUsed / memTotal) * 100)) : 0;
+  const diskTotal = system?.diskTotalBytes ?? 0;
+  const diskUsed = system?.diskUsedBytes ?? 0;
+  const diskPct = diskTotal > 0 ? Math.min(100, Math.round((diskUsed / diskTotal) * 100)) : 0;
   const loadStr =
     system && Array.isArray(system.loadAvg) && system.loadAvg.length > 0
       ? system.loadAvg.map((v) => Number(v).toFixed(2)).join(' / ')
       : '—';
+
+  const sandboxStatus = system?.containerStatus ?? (system?.dockerAvailable === false ? 'unavailable' : 'missing');
+  const sandboxStatusMeta =
+    sandboxStatus === 'running'
+      ? {
+          label: 'Running',
+          dotClass: 'bg-[#15cd72]',
+          pillClass: 'bg-[#15cd72]/15 border-[#15cd72]/30 text-[#4ade80]',
+        }
+      : sandboxStatus === 'exited'
+        ? {
+            label: 'Stopped',
+            dotClass: 'bg-amber-400',
+            pillClass: 'bg-amber-500/15 border-amber-400/35 text-amber-200',
+          }
+        : sandboxStatus === 'unavailable'
+          ? {
+              label: 'Unavailable',
+              dotClass: 'bg-red-400',
+              pillClass: 'bg-red-500/15 border-red-400/35 text-red-200',
+            }
+          : {
+              label: 'Ready',
+              dotClass: 'bg-slate-400',
+              pillClass: 'bg-white/10 border-white/15 text-slate-300',
+            };
 
   return (
     <>
@@ -189,146 +230,204 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
               <span
                 className="w-2 h-2 rounded-full bg-[#15cd72] shadow-[0_0_8px_rgba(21,205,114,0.85)] shrink-0"
-                title="Host online"
+                title={isMemberSandbox ? 'Sandbox workspace online' : 'Host online'}
               />
             </div>
           </div>
 
           {/* Scrollable Middle Sections */}
           <div className="flex-1 overflow-y-auto sidebar-scroll px-3 py-2.5 space-y-3.5">
-            {/* Compact Host & Live Telemetry Card */}
-            <section
-              data-testid="sidebar-telemetry"
-              className="rounded-lg bg-[#02143a] border border-white/10 p-2.5 space-y-2"
-            >
-              {/* Hostname + Online Badge */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Server className="w-3.5 h-3.5 text-[#3b9eff] shrink-0" />
-                  <h1
-                    className="text-[13px] font-semibold text-white truncate"
-                    title={system?.hostname ?? 'Connecting host...'}
-                  >
-                    {system?.hostname ?? 'Connecting...'}
-                  </h1>
-                </div>
-
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#15cd72]/15 border border-[#15cd72]/30 text-[10px] font-medium text-[#4ade80] shrink-0">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#15cd72]" />
-                  Online
-                </span>
-              </div>
-
-              {/* user@host, distro, uptime */}
-              <div className="text-[10.5px] text-slate-300/85 space-y-0.5">
-                {system ? (
-                  <>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-blue-200/90 truncate">
-                        {system.user}@{system.hostname}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-slate-300/80 whitespace-nowrap shrink-0">
-                        <Clock className="w-2.5 h-2.5 text-slate-400" />
-                        Up {formatUptime(system.uptimeSeconds)}
-                      </span>
-                    </div>
-                    <div
-                      className="text-[10px] text-slate-400 truncate"
-                      title={`${system.distro || system.platform} • ${system.kernel} (${system.arch})`}
+            {isMemberSandbox ? (
+              /* Sandboxed Member Workspace Card (Zero host telemetry exposed) */
+              <section
+                data-testid="sidebar-sandbox-card"
+                className="rounded-lg bg-[#02143a] border border-white/10 p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Box className="w-3.5 h-3.5 text-[#3b9eff] shrink-0" />
+                    <h1
+                      className="text-[13px] font-semibold text-white truncate"
+                      title={currentUser?.displayName || system?.user || 'Workspace'}
                     >
-                      {system.distro || system.platform}
-                    </div>
-                  </>
-                ) : (
-                  <div className="text-slate-400">Loading host telemetry...</div>
+                      {currentUser?.displayName || system?.user || 'Workspace'}
+                    </h1>
+                  </div>
+
+                  <span
+                    data-testid="sandbox-status-badge"
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium shrink-0 ${sandboxStatusMeta.pillClass}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${sandboxStatusMeta.dotClass}`} />
+                    {sandboxStatusMeta.label}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="font-mono text-blue-200/90 truncate">
+                    @{currentUser?.username || system?.user || 'member'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0069ff]/20 border border-[#0080ff]/35 text-[9.5px] font-medium text-[#93c5fd] shrink-0">
+                    <Shield className="w-2.5 h-2.5 text-[#60a5fa]" />
+                    Sandboxed Container
+                  </span>
+                </div>
+
+                <div className="pt-2 border-t border-white/10 flex items-center justify-between text-[10.5px]">
+                  <span className="text-slate-300/80">Workspace</span>
+                  <span
+                    className="font-mono text-slate-200 truncate max-w-[155px]"
+                    title={system?.cwd || '/workspace'}
+                  >
+                    /workspace
+                  </span>
+                </div>
+
+                {(system?.dockerAvailable === false || sandboxStatus === 'unavailable') && (
+                  <div
+                    data-testid="sandbox-unavailable-notice"
+                    className="rounded-md bg-amber-500/10 border border-amber-400/35 px-2 py-1.5 flex items-start gap-1.5 text-[10.5px] text-amber-200 leading-snug"
+                  >
+                    <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0 mt-0.5" />
+                    <span>Docker sandbox is unavailable. Ask your server admin to start Docker.</span>
+                  </div>
                 )}
-              </div>
+              </section>
+            ) : (
+              /* Compact Host & Live Telemetry Card (Admin only) */
+              <section
+                data-testid="sidebar-telemetry"
+                className="rounded-lg bg-[#02143a] border border-white/10 p-2.5 space-y-2"
+              >
+                {/* Hostname + Online Badge */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Server className="w-3.5 h-3.5 text-[#3b9eff] shrink-0" />
+                    <h1
+                      className="text-[13px] font-semibold text-white truncate"
+                      title={system?.hostname ?? 'Connecting host...'}
+                    >
+                      {system?.hostname ?? 'Connecting...'}
+                    </h1>
+                  </div>
 
-              {/* Live Metrics */}
-              <div className="pt-2 border-t border-white/10 space-y-2">
-                {/* CPU */}
-                <div>
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="inline-flex items-center gap-1 text-slate-300/85">
-                      <Cpu className="w-3 h-3 text-[#3b9eff]" />
-                      CPU
-                    </span>
-                    <span className="font-mono font-medium text-white">
-                      {cpuPct}%
-                      {system?.cpuCores ? (
-                        <span className="text-slate-400 font-normal ml-1">
-                          ({system.cpuCores}c)
-                        </span>
-                      ) : null}
-                    </span>
-                  </div>
-                  <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mt-1">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${barColor(cpuPct)}`}
-                      style={{ width: `${cpuPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* RAM */}
-                <div>
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="inline-flex items-center gap-1 text-slate-300/85">
-                      <MemoryStick className="w-3 h-3 text-[#3b9eff]" />
-                      RAM
-                    </span>
-                    <span className="font-mono font-medium text-white whitespace-nowrap">
-                      {system
-                        ? `${formatBytes(system.memUsedBytes)} / ${formatBytes(system.memTotalBytes)}`
-                        : '—'}
-                    </span>
-                  </div>
-                  <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mt-1">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${barColor(memPct)}`}
-                      style={{ width: `${memPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Disk */}
-                <div>
-                  <div className="flex items-center justify-between text-[10.5px]">
-                    <span className="inline-flex items-center gap-1 text-slate-300/85 min-w-0">
-                      <HardDrive className="w-3 h-3 text-[#3b9eff] shrink-0" />
-                      <span>Disk</span>
-                      {system?.diskMount && (
-                        <span className="font-mono text-[9.5px] text-slate-400 truncate">
-                          {system.diskMount}
-                        </span>
-                      )}
-                    </span>
-                    <span className="font-mono font-medium text-white whitespace-nowrap shrink-0">
-                      {system
-                        ? `${formatBytes(system.diskUsedBytes)} / ${formatBytes(system.diskTotalBytes)}`
-                        : '—'}
-                    </span>
-                  </div>
-                  <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mt-1">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${barColor(diskPct)}`}
-                      style={{ width: `${diskPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Load Avg */}
-                <div className="flex items-center justify-between text-[10.5px] pt-0.5">
-                  <span className="inline-flex items-center gap-1 text-slate-300/85">
-                    <Activity className="w-3 h-3 text-[#3b9eff]" />
-                    Load Avg
-                  </span>
-                  <span className="font-mono font-medium text-slate-200 whitespace-nowrap">
-                    {loadStr}
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#15cd72]/15 border border-[#15cd72]/30 text-[10px] font-medium text-[#4ade80] shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#15cd72]" />
+                    Online
                   </span>
                 </div>
-              </div>
-            </section>
+
+                {/* user@host, distro, uptime */}
+                <div className="text-[10.5px] text-slate-300/85 space-y-0.5">
+                  {system ? (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-blue-200/90 truncate">
+                          {system.user}@{system.hostname}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-slate-300/80 whitespace-nowrap shrink-0">
+                          <Clock className="w-2.5 h-2.5 text-slate-400" />
+                          Up {formatUptime(system.uptimeSeconds ?? 0)}
+                        </span>
+                      </div>
+                      <div
+                        className="text-[10px] text-slate-400 truncate"
+                        title={`${system.distro || system.platform || ''} • ${system.kernel || ''} (${system.arch || ''})`}
+                      >
+                        {system.distro || system.platform}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-slate-400">Loading host telemetry...</div>
+                  )}
+                </div>
+
+                {/* Live Metrics */}
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  {/* CPU */}
+                  <div>
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="inline-flex items-center gap-1 text-slate-300/85">
+                        <Cpu className="w-3 h-3 text-[#3b9eff]" />
+                        CPU
+                      </span>
+                      <span className="font-mono font-medium text-white">
+                        {cpuPct}%
+                        {system?.cpuCores ? (
+                          <span className="text-slate-400 font-normal ml-1">
+                            ({system.cpuCores}c)
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                    <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mt-1">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor(cpuPct)}`}
+                        style={{ width: `${cpuPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* RAM */}
+                  <div>
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="inline-flex items-center gap-1 text-slate-300/85">
+                        <MemoryStick className="w-3 h-3 text-[#3b9eff]" />
+                        RAM
+                      </span>
+                      <span className="font-mono font-medium text-white whitespace-nowrap">
+                        {system
+                          ? `${formatBytes(memUsed)} / ${formatBytes(memTotal)}`
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mt-1">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor(memPct)}`}
+                        style={{ width: `${memPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Disk */}
+                  <div>
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="inline-flex items-center gap-1 text-slate-300/85 min-w-0">
+                        <HardDrive className="w-3 h-3 text-[#3b9eff] shrink-0" />
+                        <span>Disk</span>
+                        {system?.diskMount && (
+                          <span className="font-mono text-[9.5px] text-slate-400 truncate">
+                            {system.diskMount}
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono font-medium text-white whitespace-nowrap shrink-0">
+                        {system
+                          ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}`
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mt-1">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor(diskPct)}`}
+                        style={{ width: `${diskPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Load Avg */}
+                  <div className="flex items-center justify-between text-[10.5px] pt-0.5">
+                    <span className="inline-flex items-center gap-1 text-slate-300/85">
+                      <Activity className="w-3 h-3 text-[#3b9eff]" />
+                      Load Avg
+                    </span>
+                    <span className="font-mono font-medium text-slate-200 whitespace-nowrap">
+                      {loadStr}
+                    </span>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* Primary Action: New Console */}
             <div className="flex items-center gap-1.5">
@@ -625,12 +724,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </section>
 
-            {/* Flame Homelab Services Card (only renders when FLAME_API_URL is configured) */}
-            <ServiceSwitcher
-              services={services}
-              loading={servicesLoading}
-              onRefresh={(force) => onRefreshServices?.(force)}
-            />
+            {/* Flame Homelab Services Card (Admin only; hidden for sandboxed members) */}
+            {!isMemberSandbox && (
+              <ServiceSwitcher
+                services={services}
+                loading={servicesLoading}
+                onRefresh={(force) => onRefreshServices?.(force)}
+              />
+            )}
           </div>
 
           {/* Bottom Console Appearance & Tools Footer */}
@@ -703,31 +804,59 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
 
             {authRequired && (
-              <div className="flex items-center gap-1.5 pt-1.5 border-t border-white/10">
-                <button
-                  type="button"
-                  onClick={onOpenPasskeysModal}
-                  data-testid="sidebar-passkeys-btn"
-                  title="Manage registered passkeys & device invites"
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-[11.5px] font-medium text-slate-200 hover:text-white transition-colors"
-                >
-                  <KeyRound className="w-3.5 h-3.5 text-[#3b9eff]" />
-                  <span>Passkeys</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  data-testid="sidebar-signout-btn"
-                  title="Sign out of Terminal"
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-red-500/20 border border-white/10 hover:border-red-400/35 text-[11.5px] font-medium text-slate-200 hover:text-red-200 transition-colors"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Sign Out</span>
-                </button>
+              <div className="space-y-1.5 pt-1.5 border-t border-white/10">
+                <div className="flex items-center gap-1.5">
+                  {isAdmin && onOpenUsersModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenUsersModal}
+                      data-testid="sidebar-users-btn"
+                      title="Manage users, invites, and sandboxes"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#0069ff]/20 hover:bg-[#0069ff]/30 border border-[#0080ff]/40 text-[11.5px] font-medium text-[#bfdbfe] hover:text-white transition-colors"
+                    >
+                      <Users className="w-3.5 h-3.5 text-[#60a5fa]" />
+                      <span>Users</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenPasskeysModal}
+                    data-testid="sidebar-passkeys-btn"
+                    title="Manage registered passkeys & device invites"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-[11.5px] font-medium text-slate-200 hover:text-white transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-[#3b9eff]" />
+                    <span>Passkeys</span>
+                  </button>
+                  {!(isAdmin && onOpenUsersModal) && (
+                    <button
+                      type="button"
+                      onClick={onSignOut}
+                      data-testid="sidebar-signout-btn"
+                      title="Sign out of Terminal"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-red-500/20 border border-white/10 hover:border-red-400/35 text-[11.5px] font-medium text-slate-200 hover:text-red-200 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Sign Out</span>
+                    </button>
+                  )}
+                </div>
+                {isAdmin && onOpenUsersModal && (
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    data-testid="sidebar-signout-btn"
+                    title="Sign out of Terminal"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/[0.07] hover:bg-red-500/20 border border-white/10 hover:border-red-400/35 text-[11.5px] font-medium text-slate-200 hover:text-red-200 transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Sign Out</span>
+                  </button>
+                )}
               </div>
             )}
 
-            {system && (
+            {system && !isMemberSandbox && (system.arch || system.kernel) && (
               <div className="px-0.5 flex items-center justify-between text-[9.5px] text-slate-400/85 font-mono">
                 <span className="truncate">{system.arch}</span>
                 <span className="truncate ml-2" title={system.kernel}>

@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    git \
+    jq \
+    less \
+    nano \
+    nodejs \
+    npm \
+    openssh-client \
+    python3 \
+    ripgrep \
+    vim-tiny \
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /workspace \
+  && chmod 0777 /workspace
+
+# Provide a clean prompt when running as an arbitrary mapped host uid:gid
+RUN printf '%s\n' \
+    'export HOME=/workspace' \
+    'export PS1="\[\033[01;32m\]\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ "' \
+    > /etc/profile.d/sandbox-env.sh \
+  && chmod 0644 /etc/profile.d/sandbox-env.sh
+
+WORKDIR /workspace
+
+CMD ["sleep", "infinity"]
