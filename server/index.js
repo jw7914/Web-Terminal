@@ -8,7 +8,8 @@ import { WebSocketServer } from 'ws';
 
 import { AuthManager, resolveDataDir, resolveRpContext } from './auth.js';
 import {
-  getRawPreviewFile,
+  getRawPreviewStreamInfo,
+  parseHttpRange,
   previewUnsavedDiff,
   tailFile,
   writeFileAtomic,
@@ -55,6 +56,16 @@ function sanitizeFilename(name) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
   return cleaned || 'session';
+}
+
+function sanitizeDownloadFilename(name) {
+  const base = path.basename(String(name || 'download'));
+  const cleaned = base
+    .replace(/[\r\n"\\/;\x00-\x1f\x7f]+/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 180);
+  return cleaned || 'download';
 }
 
 export function createTerminalServer(options = {}) {
@@ -773,14 +784,66 @@ export function createTerminalServer(options = {}) {
     try {
       const rootJail = getRequestRootJail(req);
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
-      const result = await getRawPreviewFile(requestedPath, { rootJail });
-      res.setHeader('Content-Type', result.mimeType);
-      res.setHeader('Cache-Control', 'no-store');
+      const info = await getRawPreviewStreamInfo(requestedPath, { rootJail });
+
+      res.setHeader('Content-Type', info.mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      if (result.isSvg) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (info.isSvg) {
         res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       }
-      res.send(result.buffer);
+
+      const wantDownload = req.query.download === '1' || req.query.download === 'true';
+      if (wantDownload) {
+        const safeName = sanitizeDownloadFilename(info.name || path.basename(info.path));
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      }
+
+      if (info.kind === 'video' || info.kind === 'audio') {
+        const range = parseHttpRange(req.headers.range, info.size);
+        if (range && !range.ok) {
+          res.setHeader('Content-Range', `bytes */${info.size}`);
+          return res.status(416).end();
+        }
+
+        const streamOpts = range ? { start: range.start, end: range.end } : undefined;
+        const contentLength = range ? range.end - range.start + 1 : info.size;
+
+        if (range) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${info.size}`);
+        } else {
+          res.status(200);
+        }
+        res.setHeader('Content-Length', String(contentLength));
+
+        if (req.method === 'HEAD' || contentLength === 0) {
+          return res.end();
+        }
+
+        const stream = fs.createReadStream(info.path, streamOpts);
+        res.on('close', () => {
+          if (!stream.destroyed) {
+            stream.destroy();
+          }
+        });
+        stream.on('error', (streamErr) => {
+          if (!res.headersSent) {
+            next(streamErr);
+          } else {
+            res.destroy(streamErr);
+          }
+        });
+        return stream.pipe(res);
+      }
+
+      const buffer = await fs.promises.readFile(info.path);
+      res.setHeader('Content-Length', String(buffer.length));
+      if (req.method === 'HEAD') {
+        return res.end();
+      }
+      return res.send(buffer);
     } catch (err) {
       next(err);
     }

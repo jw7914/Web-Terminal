@@ -385,8 +385,11 @@ export const api = {
       body: JSON.stringify({ path: filePath, content }),
     }),
 
-  getRawFileUrl: (filePath: string): string => {
+  getRawFileUrl: (filePath: string, download = false): string => {
     const params = new URLSearchParams({ path: filePath });
+    if (download) {
+      params.set('download', '1');
+    }
     const token = getAuthToken();
     if (token) {
       params.set('token', token);

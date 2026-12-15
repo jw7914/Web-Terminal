@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { MongoClient } from 'mongodb';
 import { WebSocket } from 'ws';
 
+import { parseHttpRange } from './fileActions.js';
 import { createTerminalServer } from './index.js';
 import { stripAnsi } from './ptyManager.js';
 import { SandboxManager } from './sandboxManager.js';
@@ -3477,6 +3478,252 @@ async function runTests() {
       } finally {
         await srv.close();
         fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await test('GET /api/files/raw streams MP4/MP3 media with 206 byte ranges, 416 errors, download header, and member rootJail', async () => {
+      // Unit checks on parseHttpRange
+      assert.equal(parseHttpRange(undefined, 100), null);
+      assert.equal(parseHttpRange('', 100), null);
+      assert.deepEqual(parseHttpRange('bytes=0-15', 100), { ok: true, start: 0, end: 15 });
+      assert.deepEqual(parseHttpRange('bytes=10-', 100), { ok: true, start: 10, end: 99 });
+      assert.deepEqual(parseHttpRange('bytes=-8', 100), { ok: true, start: 92, end: 99 });
+      assert.deepEqual(parseHttpRange('bytes=-500', 100), { ok: true, start: 0, end: 99 });
+      assert.deepEqual(parseHttpRange('bytes=0-500', 100), { ok: true, start: 0, end: 99 });
+      assert.deepEqual(parseHttpRange('bytes=100-110', 100), { ok: false });
+      assert.deepEqual(parseHttpRange('bytes=20-10', 100), { ok: false });
+      assert.deepEqual(parseHttpRange('bytes=-0', 100), { ok: false });
+      assert.deepEqual(parseHttpRange('bytes=0-0', 0), { ok: false });
+      assert.deepEqual(parseHttpRange('items=0-10', 100), { ok: false });
+
+      const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-media-test-'));
+      try {
+        const mp4Bytes = Buffer.from(
+          '00000018ftypmp4200000000mp42isom_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789'
+        );
+        const mp3Bytes = Buffer.from(
+          'ID3\x03\x00\x00\x00\x00\x00\x0f_AUDIO_PAYLOAD_0123456789_END_MP3!'
+        );
+        const mp4Path = path.join(mediaDir, 'demo clip.mp4');
+        const mp3Path = path.join(mediaDir, 'track-01.mp3');
+        const webmPath = path.join(mediaDir, 'screen.webm');
+        fs.writeFileSync(mp4Path, mp4Bytes);
+        fs.writeFileSync(mp3Path, mp3Bytes);
+        fs.writeFileSync(webmPath, Buffer.from('WEBM_DATA'));
+
+        // 1. 200 full responses with Accept-Ranges & exact MIME types
+        const mp4Full = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mp4Path)}`);
+        assert.equal(mp4Full.status, 200);
+        assert.equal(mp4Full.headers.get('content-type'), 'video/mp4');
+        assert.equal(mp4Full.headers.get('accept-ranges'), 'bytes');
+        assert.equal(mp4Full.headers.get('content-length'), String(mp4Bytes.length));
+        assert.equal(mp4Full.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(mp4Full.headers.get('cache-control'), 'no-store');
+        assert.deepEqual(Buffer.from(await mp4Full.arrayBuffer()), mp4Bytes);
+
+        const mp3Full = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mp3Path)}`);
+        assert.equal(mp3Full.status, 200);
+        assert.equal(mp3Full.headers.get('content-type'), 'audio/mpeg');
+        assert.equal(mp3Full.headers.get('accept-ranges'), 'bytes');
+        assert.equal(mp3Full.headers.get('content-length'), String(mp3Bytes.length));
+        assert.deepEqual(Buffer.from(await mp3Full.arrayBuffer()), mp3Bytes);
+
+        const webmHead = await fetch(
+          `${baseUrl}/api/files/raw?path=${encodeURIComponent(webmPath)}`,
+          { method: 'HEAD' }
+        );
+        assert.equal(webmHead.status, 200);
+        assert.equal(webmHead.headers.get('content-type'), 'video/webm');
+        assert.equal(webmHead.headers.get('accept-ranges'), 'bytes');
+        assert.equal(webmHead.headers.get('content-length'), '9');
+
+        // 2. 206 Partial Content: bytes=0-15, bytes=10-, bytes=-8
+        const rStart = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mp4Path)}`, {
+          headers: { Range: 'bytes=0-15' },
+        });
+        assert.equal(rStart.status, 206);
+        assert.equal(rStart.headers.get('content-type'), 'video/mp4');
+        assert.equal(rStart.headers.get('accept-ranges'), 'bytes');
+        assert.equal(rStart.headers.get('content-range'), `bytes 0-15/${mp4Bytes.length}`);
+        assert.equal(rStart.headers.get('content-length'), '16');
+        assert.deepEqual(Buffer.from(await rStart.arrayBuffer()), mp4Bytes.subarray(0, 16));
+
+        const rOpen = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mp4Path)}`, {
+          headers: { Range: 'bytes=10-' },
+        });
+        assert.equal(rOpen.status, 206);
+        assert.equal(
+          rOpen.headers.get('content-range'),
+          `bytes 10-${mp4Bytes.length - 1}/${mp4Bytes.length}`
+        );
+        assert.equal(rOpen.headers.get('content-length'), String(mp4Bytes.length - 10));
+        assert.deepEqual(Buffer.from(await rOpen.arrayBuffer()), mp4Bytes.subarray(10));
+
+        const rSuffix = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mp3Path)}`, {
+          headers: { Range: 'bytes=-8' },
+        });
+        assert.equal(rSuffix.status, 206);
+        assert.equal(rSuffix.headers.get('content-type'), 'audio/mpeg');
+        assert.equal(
+          rSuffix.headers.get('content-range'),
+          `bytes ${mp3Bytes.length - 8}-${mp3Bytes.length - 1}/${mp3Bytes.length}`
+        );
+        assert.equal(rSuffix.headers.get('content-length'), '8');
+        assert.deepEqual(
+          Buffer.from(await rSuffix.arrayBuffer()),
+          mp3Bytes.subarray(mp3Bytes.length - 8)
+        );
+
+        // 3. 416 Range Not Satisfiable on out-of-bounds range
+        const r416 = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mp4Path)}`, {
+          headers: { Range: `bytes=${mp4Bytes.length + 10}-${mp4Bytes.length + 20}` },
+        });
+        assert.equal(r416.status, 416);
+        assert.equal(r416.headers.get('content-range'), `bytes */${mp4Bytes.length}`);
+
+        const rBad = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mp3Path)}`, {
+          headers: { Range: 'bytes=30-10' },
+        });
+        assert.equal(rBad.status, 416);
+        assert.equal(rBad.headers.get('content-range'), `bytes */${mp3Bytes.length}`);
+
+        // 4. ?download=1 sets Content-Disposition: attachment with sanitized filename
+        const dlRes = await fetch(
+          `${baseUrl}/api/files/raw?path=${encodeURIComponent(mp4Path)}&download=1`
+        );
+        assert.equal(dlRes.status, 200);
+        assert.equal(dlRes.headers.get('content-disposition'), 'attachment; filename="demo clip.mp4"');
+        assert.deepEqual(Buffer.from(await dlRes.arrayBuffer()), mp4Bytes);
+
+        // 5. Member rootJail allows media inside workspace and blocks media outside with 403
+        const jailDataDir = path.join(mediaDir, 'jail-data');
+        const jailWorkspacesDir = path.join(jailDataDir, 'workspaces');
+        fs.mkdirSync(jailWorkspacesDir, { recursive: true });
+        const nowIso = new Date().toISOString();
+        fs.writeFileSync(
+          path.join(jailDataDir, 'auth.json'),
+          JSON.stringify(
+            {
+              version: 2,
+              sessionSecret: crypto.randomBytes(32).toString('base64url'),
+              users: [
+                {
+                  id: 'usr_admin',
+                  username: 'admin',
+                  displayName: 'Admin',
+                  role: 'admin',
+                  disabled: false,
+                  createdAt: nowIso,
+                },
+                {
+                  id: 'usr_media',
+                  username: 'mediauser',
+                  displayName: 'Media User',
+                  role: 'member',
+                  disabled: false,
+                  createdAt: nowIso,
+                },
+              ],
+              passkeys: [
+                {
+                  id: 'pk-admin-media',
+                  userId: 'usr_admin',
+                  publicKey: Buffer.from('a').toString('base64url'),
+                  counter: 1,
+                  transports: ['internal'],
+                  deviceType: 'singleDevice',
+                  backedUp: true,
+                  name: 'Admin',
+                  createdAt: nowIso,
+                  lastUsedAt: nowIso,
+                },
+                {
+                  id: 'pk-member-media',
+                  userId: 'usr_media',
+                  publicKey: Buffer.from('m').toString('base64url'),
+                  counter: 1,
+                  transports: ['internal'],
+                  deviceType: 'singleDevice',
+                  backedUp: false,
+                  name: 'Media Member',
+                  createdAt: nowIso,
+                  lastUsedAt: nowIso,
+                },
+              ],
+              invites: [],
+              setupCode: null,
+            },
+            null,
+            2
+          ),
+          { mode: 0o600 }
+        );
+
+        const noopSandbox = new SandboxManager({
+          workspacesDir: jailWorkspacesDir,
+          dockerBin: '/nonexistent-docker',
+          agyBin: 'false',
+          caCertFile: 'false',
+          runner: async () => ({ stdout: '', stderr: '' }),
+        });
+        const memberWs = noopSandbox.ensureUserWorkspaceDir('mediauser');
+        const insideMp4 = path.join(memberWs, 'inside.mp4');
+        const insideMp3 = path.join(memberWs, 'inside.mp3');
+        fs.writeFileSync(insideMp4, mp4Bytes);
+        fs.writeFileSync(insideMp3, mp3Bytes);
+
+        const jailSrv = createTerminalServer({
+          dataDir: jailDataDir,
+          workspacesDir: jailWorkspacesDir,
+          sandboxManager: noopSandbox,
+          authRequired: true,
+          autoCreateDefault: false,
+          mongoUri: '',
+          flameApiUrl: '',
+        });
+        await jailSrv.init();
+        await new Promise((resolve) => jailSrv.server.listen(0, '127.0.0.1', resolve));
+        const jailBase = `http://127.0.0.1:${jailSrv.server.address().port}`;
+        try {
+          const memberToken = jailSrv.authManager.createSessionToken({
+            passkeyId: 'pk-member-media',
+            passkeyName: 'Media Member',
+            userId: 'usr_media',
+          });
+          const memberCookie = `wt_session=${encodeURIComponent(memberToken)}`;
+
+          // Allowed inside workspace (206 range + 200)
+          const okInsideMp4 = await fetch(
+            `${jailBase}/api/files/raw?path=${encodeURIComponent(insideMp4)}`,
+            { headers: { Cookie: memberCookie, Range: 'bytes=0-7' } }
+          );
+          assert.equal(okInsideMp4.status, 206);
+          assert.deepEqual(Buffer.from(await okInsideMp4.arrayBuffer()), mp4Bytes.subarray(0, 8));
+
+          const okInsideMp3 = await fetch(
+            `${jailBase}/api/files/raw?path=${encodeURIComponent(insideMp3)}`,
+            { headers: { Cookie: memberCookie } }
+          );
+          assert.equal(okInsideMp3.status, 200);
+          assert.equal(okInsideMp3.headers.get('content-type'), 'audio/mpeg');
+
+          // Blocked outside workspace (403)
+          const blockedMp4 = await fetch(
+            `${jailBase}/api/files/raw?path=${encodeURIComponent(mp4Path)}`,
+            { headers: { Cookie: memberCookie } }
+          );
+          assert.equal(blockedMp4.status, 403);
+
+          const blockedMp3 = await fetch(
+            `${jailBase}/api/files/raw?path=${encodeURIComponent(mp3Path)}`,
+            { headers: { Cookie: memberCookie } }
+          );
+          assert.equal(blockedMp3.status, 403);
+        } finally {
+          await jailSrv.close();
+        }
+      } finally {
+        fs.rmSync(mediaDir, { recursive: true, force: true });
       }
     });
 

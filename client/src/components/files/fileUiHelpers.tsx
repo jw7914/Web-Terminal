@@ -7,6 +7,8 @@ import {
   FileText,
   FileTerminal,
   Image,
+  Film,
+  Music,
   Link2,
   Database,
   Settings,
@@ -81,6 +83,12 @@ export function renderFileIcon(
   }
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp'].includes(lowerExt)) {
     return <Image className={`${className} text-pink-400`} />;
+  }
+  if (['mp4', 'm4v', 'webm', 'mov', 'ogv'].includes(lowerExt)) {
+    return <Film className={`${className} text-sky-400`} />;
+  }
+  if (['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus'].includes(lowerExt)) {
+    return <Music className={`${className} text-emerald-400`} />;
   }
   if (['sh', 'bash', 'zsh', 'fish'].includes(lowerExt)) {
     return <FileTerminal className={`${className} text-emerald-400`} />;

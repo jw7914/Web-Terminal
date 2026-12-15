@@ -33,6 +33,50 @@ const IMAGE_MIME_MAP = new Map([
   ['.svg', 'image/svg+xml'],
 ]);
 
+const VIDEO_MIME_MAP = new Map([
+  ['.mp4', 'video/mp4'],
+  ['.m4v', 'video/mp4'],
+  ['.webm', 'video/webm'],
+  ['.mov', 'video/quicktime'],
+  ['.ogv', 'video/ogg'],
+]);
+
+const AUDIO_MIME_MAP = new Map([
+  ['.mp3', 'audio/mpeg'],
+  ['.wav', 'audio/wav'],
+  ['.ogg', 'audio/ogg'],
+  ['.m4a', 'audio/mp4'],
+  ['.flac', 'audio/flac'],
+  ['.aac', 'audio/aac'],
+  ['.opus', 'audio/opus'],
+]);
+
+function resolveRawMediaDescriptor(ext) {
+  const normalized = String(ext || '').toLowerCase();
+  if (IMAGE_MIME_MAP.has(normalized)) {
+    return {
+      kind: 'image',
+      mimeType: IMAGE_MIME_MAP.get(normalized),
+      isSvg: normalized === '.svg',
+    };
+  }
+  if (VIDEO_MIME_MAP.has(normalized)) {
+    return {
+      kind: 'video',
+      mimeType: VIDEO_MIME_MAP.get(normalized),
+      isSvg: false,
+    };
+  }
+  if (AUDIO_MIME_MAP.has(normalized)) {
+    return {
+      kind: 'audio',
+      mimeType: AUDIO_MIME_MAP.get(normalized),
+      isSvg: false,
+    };
+  }
+  return null;
+}
+
 function createHttpError(statusCode, message, extras = {}) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -483,6 +527,126 @@ export async function previewUnsavedDiff(requestedPath, newContent, { rootJail =
     deletions: parsed.deletions,
     rawDiff,
     hunks: parsed.hunks,
+  };
+}
+
+export function parseHttpRange(rangeHeader, fileSize) {
+  if (rangeHeader === undefined || rangeHeader === null) {
+    return null;
+  }
+  const raw = Array.isArray(rangeHeader) ? rangeHeader[0] : String(rangeHeader);
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
+    return { ok: false };
+  }
+
+  const unitMatch = /^bytes=(.+)$/i.exec(trimmed);
+  if (!unitMatch) {
+    return { ok: false };
+  }
+
+  const rangeSpec = unitMatch[1].trim();
+  // Single byte-range only (multipart/byteranges is not supported)
+  if (!rangeSpec || rangeSpec.includes(',')) {
+    return { ok: false };
+  }
+
+  const partsMatch = /^(\d*)-(\d*)$/.exec(rangeSpec);
+  if (!partsMatch) {
+    return { ok: false };
+  }
+
+  const [, startStr, endStr] = partsMatch;
+  if (!startStr && !endStr) {
+    return { ok: false };
+  }
+
+  // Suffix range: bytes=-<suffixLength>
+  if (!startStr) {
+    const suffixLength = Number(endStr);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return { ok: false };
+    }
+    const start = Math.max(0, fileSize - suffixLength);
+    return { ok: true, start, end: fileSize - 1 };
+  }
+
+  const start = Number(startStr);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= fileSize) {
+    return { ok: false };
+  }
+
+  // Open-ended range: bytes=<start>-
+  if (!endStr) {
+    return { ok: true, start, end: fileSize - 1 };
+  }
+
+  // Explicit range: bytes=<start>-<end> (RFC 9110 clamps end to fileSize - 1)
+  const requestedEnd = Number(endStr);
+  if (!Number.isSafeInteger(requestedEnd) || requestedEnd < start) {
+    return { ok: false };
+  }
+
+  return { ok: true, start, end: Math.min(requestedEnd, fileSize - 1) };
+}
+
+export async function getRawPreviewStreamInfo(
+  requestedPath,
+  { rootJail = null, maxImageBytes = DEFAULT_RAW_PREVIEW_MAX_BYTES } = {}
+) {
+  const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false });
+  const ext = path.extname(resolved).toLowerCase();
+  const descriptor = resolveRawMediaDescriptor(ext);
+  if (!descriptor) {
+    throw createHttpError(400, `Unsupported preview file extension: ${ext || '(none)'}`);
+  }
+
+  let st;
+  try {
+    st = await fs.stat(resolved);
+  } catch (err) {
+    throw mapFsError(err, `File not found: ${resolved}`);
+  }
+  if (st.isDirectory()) {
+    throw createHttpError(400, `Path is a directory, not a file: ${resolved}`);
+  }
+  if (!st.isFile()) {
+    throw createHttpError(400, `Path is not a regular file: ${resolved}`);
+  }
+
+  if (descriptor.kind === 'image') {
+    const effectiveMax = Math.max(
+      1,
+      Math.min(
+        MAX_RAW_PREVIEW_LIMIT_BYTES,
+        Number.isFinite(Number(maxImageBytes))
+          ? Math.floor(Number(maxImageBytes))
+          : DEFAULT_RAW_PREVIEW_MAX_BYTES
+      )
+    );
+    if (st.size > effectiveMax) {
+      throw createHttpError(413, `File exceeds preview size limit of ${effectiveMax} bytes`);
+    }
+  }
+
+  let realPath = resolved;
+  try {
+    realPath = await fs.realpath(resolved);
+  } catch (err) {
+    throw mapFsError(err, `File not found: ${resolved}`);
+  }
+
+  return {
+    path: realPath,
+    name: path.basename(resolved),
+    mimeType: descriptor.mimeType,
+    kind: descriptor.kind,
+    size: st.size,
+    mtime: st.mtime.toISOString(),
+    isSvg: descriptor.isSvg,
   };
 }
 

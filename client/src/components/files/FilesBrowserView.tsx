@@ -21,6 +21,9 @@ import {
   Code2,
   Radio,
   Image as ImageIcon,
+  Film,
+  Music,
+  Download,
   ZoomIn,
   Minimize2,
 } from 'lucide-react';
@@ -46,7 +49,23 @@ import { LogTailViewer } from './LogTailViewer';
 type FileViewMode = 'source' | 'edit' | 'preview' | 'tail';
 
 const RASTER_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
+const VIDEO_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus']);
 const MARKDOWN_EXTS = new Set(['md', 'mdx', 'markdown']);
+const PLAYBACK_RATES = [0.5, 1, 1.25, 1.5, 2] as const;
+
+function formatMediaDuration(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return '';
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0) {
+    return `${hrs}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
 
 function getNormalizedExt(file: FileReadResponse | null): string {
   if (!file) return '';
@@ -120,17 +139,37 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
   const [imageZoomActual, setImageZoomActual] = useState(false);
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
   const [imageLoadError, setImageLoadError] = useState(false);
+  const [mediaDuration, setMediaDuration] = useState<number | null>(null);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
+  const [mediaPlaybackRate, setMediaPlaybackRate] = useState<number>(1);
+  const [mediaLoadError, setMediaLoadError] = useState(false);
 
   const lineRowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const fileExt = useMemo(() => getNormalizedExt(fileData), [fileData]);
   const isRasterImage = RASTER_IMAGE_EXTS.has(fileExt);
+  const isVideoFile = VIDEO_EXTS.has(fileExt);
+  const isAudioFile = AUDIO_EXTS.has(fileExt);
+  const isMediaFile = isVideoFile || isAudioFile;
   const isSvg = fileExt === 'svg';
   const isImagePreviewable = isRasterImage || isSvg;
   const isMarkdown = MARKDOWN_EXTS.has(fileExt);
   const isLogFile = fileExt === 'log';
-  const canEdit = Boolean(fileData && !fileData.isBinary && !fileData.truncated && !isRasterImage);
-  const canTail = Boolean(fileData && !fileData.isBinary && !isRasterImage);
+  const isBinaryPreviewable = isRasterImage || isMediaFile;
+  const canEdit = Boolean(fileData && !fileData.isBinary && !fileData.truncated && !isBinaryPreviewable);
+  const canTail = Boolean(fileData && !fileData.isBinary && !isBinaryPreviewable);
+
+  const handlePlaybackRateChange = useCallback((rate: number) => {
+    setMediaPlaybackRate(rate);
+    if (videoRef.current) {
+      videoRef.current.playbackRate = rate;
+    }
+    if (audioRef.current) {
+      audioRef.current.playbackRate = rate;
+    }
+  }, []);
 
   // Choose smart default view mode whenever the opened file changes
   const lastOpenedPathRef = useRef<string | null>(null);
@@ -146,9 +185,13 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
     setImageZoomActual(false);
     setImageDims(null);
     setImageLoadError(false);
+    setMediaDuration(null);
+    setVideoDims(null);
+    setMediaPlaybackRate(1);
+    setMediaLoadError(false);
 
     const jumpedHere = Boolean(highlightLine && highlightLine.path === fileData.path);
-    if (isRasterImage) {
+    if (isBinaryPreviewable) {
       setViewMode('preview');
     } else if (jumpedHere) {
       setViewMode('source');
@@ -159,7 +202,15 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
     } else {
       setViewMode('source');
     }
-  }, [fileData?.path, fileData?.isBinary, isRasterImage, isSvg, isMarkdown, isLogFile, highlightLine]);
+  }, [
+    fileData?.path,
+    fileData?.isBinary,
+    isBinaryPreviewable,
+    isSvg,
+    isMarkdown,
+    isLogFile,
+    highlightLine,
+  ]);
 
   // When a search result jumps to a line in the currently loaded file, force Source mode and scroll to line
   useEffect(() => {
@@ -645,7 +696,13 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                     <PanelLeftOpen className="w-3.5 h-3.5" />
                   </button>
                 )}
-                <FileCode2 className="w-4 h-4 text-[#3b9eff] shrink-0" />
+                {isVideoFile ? (
+                  <Film className="w-4 h-4 text-sky-400 shrink-0" />
+                ) : isAudioFile ? (
+                  <Music className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <FileCode2 className="w-4 h-4 text-[#3b9eff] shrink-0" />
+                )}
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span
@@ -655,9 +712,9 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                       {fileData.name}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-[#0b1017] border border-[#2d3540] text-[10.5px] font-mono uppercase text-[#60a5fa]">
-                      {fileData.language || 'text'}
+                      {isMediaFile ? fileExt || 'media' : fileData.language || 'text'}
                     </span>
-                    {!fileData.isBinary && !isRasterImage && (
+                    {!fileData.isBinary && !isBinaryPreviewable && (
                       <span className="text-[11px] font-mono text-[#94a3b8]">
                         {fileData.lineCount.toLocaleString()} lines
                       </span>
@@ -668,6 +725,22 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                         className="text-[11px] font-mono text-[#93c5fd]"
                       >
                         {imageDims.w}×{imageDims.h}
+                      </span>
+                    )}
+                    {isVideoFile && videoDims && (
+                      <span
+                        data-testid="video-preview-dims"
+                        className="text-[11px] font-mono text-[#93c5fd]"
+                      >
+                        {videoDims.w}×{videoDims.h}
+                      </span>
+                    )}
+                    {isMediaFile && mediaDuration !== null && (
+                      <span
+                        data-testid="media-preview-duration"
+                        className="text-[11px] font-mono text-emerald-300"
+                      >
+                        {formatMediaDuration(mediaDuration)}
                       </span>
                     )}
                     <span className="text-[11px] font-mono text-[#94a3b8]">
@@ -686,7 +759,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
               {/* Actions */}
               <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                 {/* Mode Switcher: Preview / Tail / Source / Edit */}
-                {!isRasterImage && !fileData.isBinary && (
+                {!isBinaryPreviewable && !fileData.isBinary && (
                   <div
                     role="group"
                     aria-label="File view mode"
@@ -806,6 +879,44 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                   </div>
                 )}
 
+                {isMediaFile && (
+                  <>
+                    <div
+                      role="group"
+                      aria-label="Playback speed"
+                      data-testid="media-playback-rate"
+                      className="inline-flex items-center rounded-md bg-[#0b1017] border border-[#2d3540] p-0.5"
+                    >
+                      {PLAYBACK_RATES.map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => handlePlaybackRateChange(rate)}
+                          aria-pressed={mediaPlaybackRate === rate}
+                          className={`h-6 px-1.5 rounded text-[10.5px] font-mono font-medium transition-colors ${
+                            mediaPlaybackRate === rate
+                              ? 'bg-[#0069ff] text-white'
+                              : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                          }`}
+                        >
+                          {rate}×
+                        </button>
+                      ))}
+                    </div>
+
+                    <a
+                      href={api.getRawFileUrl(fileData.path, true)}
+                      download={fileData.name}
+                      data-testid="file-media-download-btn"
+                      title={`Download ${fileData.name}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[11.5px] font-semibold transition-colors shadow-sm"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Download</span>
+                    </a>
+                  </>
+                )}
+
                 {selectedFileDiffMeta && selectedFileRelPath && (
                   <button
                     type="button"
@@ -850,7 +961,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                   </span>
                 </button>
 
-                {!fileData.isBinary && !isRasterImage && (
+                {!fileData.isBinary && !isBinaryPreviewable && (
                   <button
                     type="button"
                     onClick={() => void handleCopyContent()}
@@ -872,7 +983,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
             </div>
 
             {/* Truncation Notice */}
-            {fileData.truncated && !isRasterImage && (
+            {fileData.truncated && !isBinaryPreviewable && (
               <div
                 data-testid="file-truncated-banner"
                 className="px-3.5 py-1.5 bg-amber-500/10 border-b border-amber-500/30 text-amber-200 text-[11.5px] flex items-center gap-2 shrink-0"
@@ -885,8 +996,153 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
               </div>
             )}
 
-            {/* Viewer Body: Image Preview / Markdown Preview / Inline Editor / Live Tail / Binary / Source */}
-            {isImagePreviewable && viewMode === 'preview' ? (
+            {/* Viewer Body: Video / Audio / Image Preview / Markdown Preview / Inline Editor / Live Tail / Binary / Source */}
+            {isVideoFile ? (
+              <div
+                data-testid="file-video-preview"
+                className="flex-1 min-h-0 overflow-auto dark-scroll flex flex-col items-center justify-center p-3 sm:p-6 bg-[#070a0f]"
+              >
+                {mediaLoadError ? (
+                  <div className="max-w-md w-full rounded-xl bg-[#141a24] border border-amber-500/35 p-5 text-center space-y-3">
+                    <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+                      <Film className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-[14px] font-semibold text-[#f1f5f9]">
+                        Unable to Play Video
+                      </h4>
+                      <p className="text-[12px] text-[#94a3b8] mt-1">
+                        Your browser could not decode <span className="font-mono">{fileData.name}</span>.
+                        Download it to open in a local media player.
+                      </p>
+                    </div>
+                    <a
+                      href={api.getRawFileUrl(fileData.path, true)}
+                      download={fileData.name}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] text-white text-[12.5px] font-semibold transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      Download Video ({formatBytes(fileData.size)})
+                    </a>
+                  </div>
+                ) : (
+                  <video
+                    key={fileData.path}
+                    ref={videoRef}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    src={api.getRawFileUrl(fileData.path)}
+                    onLoadedMetadata={(e) => {
+                      const el = e.currentTarget;
+                      if (Number.isFinite(el.duration)) {
+                        setMediaDuration(el.duration);
+                      }
+                      if (el.videoWidth > 0 && el.videoHeight > 0) {
+                        setVideoDims({ w: el.videoWidth, h: el.videoHeight });
+                      }
+                      el.playbackRate = mediaPlaybackRate;
+                    }}
+                    onError={() => setMediaLoadError(true)}
+                    className="max-w-full max-h-full w-auto h-auto rounded-lg shadow-2xl shadow-black/70 border border-[#262e3a] bg-black"
+                  />
+                )}
+              </div>
+            ) : isAudioFile ? (
+              <div
+                data-testid="file-audio-preview"
+                className="flex-1 min-h-0 overflow-auto dark-scroll flex items-center justify-center p-4 sm:p-8 bg-[#0b1017] bg-[radial-gradient(#1f293b_1px,transparent_1px)] [background-size:20px_20px]"
+              >
+                <div className="w-full max-w-lg rounded-2xl bg-[#141a24] border border-[#262e3a] shadow-2xl shadow-black/60 p-5 sm:p-6 space-y-5">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#0069ff]/25 to-emerald-500/20 border border-[#0080ff]/40 flex items-center justify-center text-emerald-400 shrink-0 shadow-md">
+                      <Music className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h4 className="text-[14.5px] font-semibold text-[#f1f5f9] truncate">
+                        {fileData.name}
+                      </h4>
+                      <div className="mt-1 flex items-center gap-2 flex-wrap text-[11.5px] font-mono text-[#94a3b8]">
+                        <span className="px-1.5 py-0.5 rounded bg-[#0b1017] border border-[#2d3540] uppercase text-[10px] text-emerald-300">
+                          {fileExt || 'audio'}
+                        </span>
+                        <span>{formatBytes(fileData.size)}</span>
+                        {mediaDuration !== null && (
+                          <>
+                            <span className="text-[#475569]">•</span>
+                            <span className="text-[#93c5fd]">
+                              {formatMediaDuration(mediaDuration)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {mediaLoadError ? (
+                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 p-3.5 text-[12px] text-amber-200 space-y-2.5">
+                      <p>
+                        Your browser could not decode this audio stream. Download the file to play
+                        it locally.
+                      </p>
+                      <a
+                        href={api.getRawFileUrl(fileData.path, true)}
+                        download={fileData.name}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[12px] font-semibold transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download Audio
+                      </a>
+                    </div>
+                  ) : (
+                    <audio
+                      key={fileData.path}
+                      ref={audioRef}
+                      controls
+                      preload="metadata"
+                      src={api.getRawFileUrl(fileData.path)}
+                      onLoadedMetadata={(e) => {
+                        const el = e.currentTarget;
+                        if (Number.isFinite(el.duration)) {
+                          setMediaDuration(el.duration);
+                        }
+                        el.playbackRate = mediaPlaybackRate;
+                      }}
+                      onError={() => setMediaLoadError(true)}
+                      className="w-full"
+                    />
+                  )}
+
+                  <div className="pt-3 border-t border-[#222b38] flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <span className="text-[11px] text-[#64748b] mr-1">Speed:</span>
+                      {PLAYBACK_RATES.map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => handlePlaybackRateChange(rate)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono font-medium border transition-colors ${
+                            mediaPlaybackRate === rate
+                              ? 'bg-[#0069ff] border-[#3b9eff] text-white'
+                              : 'bg-[#0b1017] border-[#2d3540] text-[#94a3b8] hover:text-[#f1f5f9]'
+                          }`}
+                        >
+                          {rate}×
+                        </button>
+                      ))}
+                    </div>
+                    <a
+                      href={api.getRawFileUrl(fileData.path, true)}
+                      download={fileData.name}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1b222e] hover:bg-[#262f3e] border border-[#2d3540] text-[11.5px] font-medium text-[#cbd5e1] hover:text-white transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#3b9eff]" />
+                      <span>Download</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            ) : isImagePreviewable && viewMode === 'preview' ? (
               <div
                 data-testid="file-image-preview"
                 className="flex-1 overflow-auto dark-scroll flex items-center justify-center p-6 bg-[#0b1017] bg-[radial-gradient(#263042_1px,transparent_1px)] [background-size:16px_16px]"
