@@ -1802,7 +1802,6 @@ export const App: React.FC = () => {
             onEqualizePanes={handleEqualizePanes}
             onToggleZoomPane={() => handleToggleZoomPane()}
             onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
-            onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq, { focus: false })}
             onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
             onScrollToBottom={() => getActivePaneHandle()?.scrollToBottom({ focus: false })}
             mobileKeybarOpen={mobileKeybarOpen}

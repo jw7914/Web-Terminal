@@ -58,7 +58,6 @@ interface ConsoleToolbarProps {
   onEqualizePanes: () => void;
   onToggleZoomPane: () => void;
   onToggleSearch: () => void;
-  onSendControlKey: (sequence: string) => void;
   onClearTerminal: () => void;
   onScrollToBottom?: () => void;
   mobileKeybarOpen?: boolean;
@@ -68,15 +67,6 @@ interface ConsoleToolbarProps {
   onToggleFullscreen: () => void;
   onReconnect: () => void;
 }
-
-const CONTROL_KEYS = [
-  { label: '^C', title: 'Ctrl+C — Interrupt process', seq: '\x03' },
-  { label: '^D', title: 'Ctrl+D — Send EOF / logout', seq: '\x04' },
-  { label: '^Z', title: 'Ctrl+Z — Suspend process', seq: '\x1a' },
-  { label: '^L', title: 'Ctrl+L — Redraw screen', seq: '\x0c' },
-  { label: 'Esc', title: 'Escape key', seq: '\x1b' },
-  { label: 'Tab', title: 'Tab completion', seq: '\t' },
-];
 
 export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   sidebarOpen,
@@ -106,7 +96,6 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   onEqualizePanes,
   onToggleZoomPane,
   onToggleSearch,
-  onSendControlKey,
   onClearTerminal,
   onScrollToBottom,
   mobileKeybarOpen = false,
@@ -599,7 +588,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
               setToolsMenuOpen((v) => !v);
             }}
             data-testid="terminal-tools-menu-btn"
-            title="Terminal tools, control keys & actions"
+            title="Terminal tools & actions"
             aria-label="Terminal tools"
             aria-expanded={toolsMenuOpen}
             className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition-colors ${
@@ -751,34 +740,6 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                   {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
                 </span>
               </button>
-
-              {showTerminalActions && (
-                <>
-                  <div className="my-1.5 border-t border-[#2d3540]" />
-                  <div className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748b]">
-                    Control Keys
-                  </div>
-                  <div
-                    data-testid="tools-control-keys"
-                    className="px-2.5 pb-1 grid grid-cols-3 gap-1.5"
-                  >
-                    {CONTROL_KEYS.map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        title={item.title}
-                        onClick={() => {
-                          onSendControlKey(item.seq);
-                          setToolsMenuOpen(false);
-                        }}
-                        className="h-8 rounded-md bg-[#11161e] hover:bg-[#0069ff]/25 active:bg-[#0069ff]/40 border border-[#2d3540] hover:border-[#0080ff]/50 font-mono text-[11.5px] font-semibold text-[#e2e8f0] hover:text-white transition-colors"
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
             </div>
           )}
         </div>
