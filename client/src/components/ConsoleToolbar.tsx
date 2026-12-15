@@ -24,6 +24,7 @@ import {
   FolderOpen,
   GitCompareArrows,
   PanelRight,
+  ChevronsDown,
 } from 'lucide-react';
 import type { PaneStatus, SessionInfo, WorkspaceView } from '../types';
 import type { PanePreset } from '../utils/paneTree';
@@ -58,6 +59,7 @@ interface ConsoleToolbarProps {
   onToggleSearch: () => void;
   onSendControlKey: (sequence: string) => void;
   onClearTerminal: () => void;
+  onScrollToBottom?: () => void;
   onCopySelection: () => Promise<boolean>;
   onPasteClipboard: () => void;
   onToggleFullscreen: () => void;
@@ -103,6 +105,7 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   onToggleSearch,
   onSendControlKey,
   onClearTerminal,
+  onScrollToBottom,
   onCopySelection,
   onPasteClipboard,
   onToggleFullscreen,
@@ -664,6 +667,23 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                     </span>
                     <kbd className="text-[10px] font-mono text-[#64748b]">Ctrl+⇧C</kbd>
                   </button>
+
+                  {onScrollToBottom && (
+                    <button
+                      type="button"
+                      data-testid="tools-scroll-bottom-btn"
+                      onClick={() => {
+                        onScrollToBottom();
+                        setToolsMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <ChevronsDown className="w-3.5 h-3.5 text-[#3b9eff]" />
+                        Jump to Bottom
+                      </span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

@@ -1602,6 +1602,7 @@ export const App: React.FC = () => {
             onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
             onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
             onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
+            onScrollToBottom={() => getActivePaneHandle()?.scrollToBottom()}
             onCopySelection={async () =>
               (await getActivePaneHandle()?.copySelection()) ?? false
             }

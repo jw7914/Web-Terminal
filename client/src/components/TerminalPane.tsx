@@ -23,6 +23,7 @@ import {
   Rows2,
   Maximize2,
   Minimize2,
+  ChevronsDown,
 } from 'lucide-react';
 import { api } from '../api';
 import { TERMINAL_THEMES } from '../themes';
@@ -41,6 +42,7 @@ const TERMINAL_FONT_FAMILY =
 export interface TerminalPaneHandle {
   sendInput: (data: string) => void;
   clearTerminal: () => void;
+  scrollToBottom: () => void;
   focus: () => void;
   fit: () => void;
   openSearch: () => void;
@@ -133,6 +135,33 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const [localState, setLocalState] = useState<ConnectionState>('connecting');
     const [exitBanner, setExitBanner] = useState<string | null>(null);
     const [errorBanner, setErrorBanner] = useState<string | null>(null);
+    const [isScrolledUp, setIsScrolledUp] = useState(false);
+    const isScrolledUpRef = useRef(false);
+
+    const updateScrollState = useCallback(() => {
+      const term = termRef.current;
+      if (!term) return;
+      const buf = term.buffer.active;
+      const scrolledUp =
+        buf.type !== 'alternate' && buf.baseY > 0 && buf.viewportY < buf.baseY;
+      if (scrolledUp !== isScrolledUpRef.current) {
+        isScrolledUpRef.current = scrolledUp;
+        setIsScrolledUp(scrolledUp);
+      }
+    }, []);
+
+    const handleScrollToBottom = useCallback(() => {
+      const term = termRef.current;
+      if (!term) return;
+      term.scrollToBottom();
+      const viewport = containerRef.current?.querySelector('.xterm-viewport') as HTMLElement | null;
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight;
+      }
+      isScrolledUpRef.current = false;
+      setIsScrolledUp(false);
+      term.focus();
+    }, []);
 
     // Search UI state
     const [searchOpen, setSearchOpen] = useState(false);
@@ -347,6 +376,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       lastSizeRef.current = { cols: 0, rows: 0 };
       setExitBanner(null);
       setErrorBanner(null);
+      isScrolledUpRef.current = false;
+      setIsScrolledUp(false);
 
       const container = containerRef.current;
       if (!container) return;
@@ -437,6 +468,28 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         sendWsJson({ type: 'input', data });
       });
 
+      const scrollDisp = term.onScroll(() => {
+        updateScrollState();
+      });
+
+      const writeParsedDisp = term.onWriteParsed(() => {
+        updateScrollState();
+      });
+
+      const resizeDisp = term.onResize(() => {
+        updateScrollState();
+      });
+
+      const bufferChangeDisp = term.buffer.onBufferChange(() => {
+        updateScrollState();
+      });
+
+      const viewportEl = container.querySelector('.xterm-viewport');
+      const onViewportScroll = () => {
+        updateScrollState();
+      };
+      viewportEl?.addEventListener('scroll', onViewportScroll, { passive: true });
+
       // Fit immediately then connect WebSocket
       window.requestAnimationFrame(() => doFitAndResize(false));
       connectWs();
@@ -513,6 +566,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         }
         window.removeEventListener('resize', onWindowResize);
         observer.disconnect();
+        viewportEl?.removeEventListener('scroll', onViewportScroll);
+        scrollDisp.dispose();
+        writeParsedDisp.dispose();
+        resizeDisp.dispose();
+        bufferChangeDisp.dispose();
         dataDisp.dispose();
         binaryDisp.dispose();
         if (wsRef.current) {
@@ -598,7 +656,12 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         clearTerminal: () => {
           termRef.current?.clear();
           sendWsJson({ type: 'clear' });
+          isScrolledUpRef.current = false;
+          setIsScrolledUp(false);
           termRef.current?.focus();
+        },
+        scrollToBottom: () => {
+          handleScrollToBottom();
         },
         focus: () => {
           termRef.current?.focus();
@@ -633,7 +696,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           connectWs();
         },
       }),
-      [sendWsJson, doFitAndResize, connectWs]
+      [sendWsJson, doFitAndResize, connectWs, handleScrollToBottom]
     );
 
     return (
@@ -907,6 +970,27 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             className="w-full h-full"
           />
         </div>
+
+        {/* Floating Jump-to-Bottom Pill (visible when scrolled up in normal buffer) */}
+        {isScrolledUp && (
+          <button
+            type="button"
+            data-testid="terminal-scroll-bottom-btn"
+            aria-label="Jump to bottom of terminal"
+            title="Jump to bottom"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleScrollToBottom();
+            }}
+            className="absolute bottom-3 right-3 z-20 min-h-[36px] px-3 py-1.5 rounded-full bg-[#1b2028]/95 hover:bg-[#262d38] active:bg-[#0069ff] border border-[#3b9eff]/50 text-[#f1f5f9] text-[12px] font-semibold shadow-lg shadow-black/50 backdrop-blur-sm inline-flex items-center gap-1.5 touch-manipulation select-none transition-colors"
+          >
+            <ChevronsDown className="w-4 h-4 text-[#60a5fa]" />
+            <span>Bottom</span>
+          </button>
+        )}
       </div>
     );
   }
