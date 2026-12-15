@@ -21,6 +21,8 @@ import {
   GripVertical,
   Columns2,
   Rows2,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { api } from '../api';
 import { TERMINAL_THEMES } from '../themes';
@@ -56,13 +58,16 @@ interface TerminalPaneProps {
   isFocused: boolean;
   showPaneHeader: boolean;
   paneLabel?: string;
-  splitDirection?: 'horizontal' | 'vertical';
+  isZoomed?: boolean;
+  canSplitMore?: boolean;
   onFocusPane: () => void;
   onStatusChange: (sessionId: string, status: PaneStatus) => void;
   onSessionUpdate?: (session: SessionInfo) => void;
   onSessionExit?: (sessionId: string, exitCode: number | null) => void;
   onClosePane?: () => void;
-  onToggleSplitDirection?: () => void;
+  onSplitRight?: () => void;
+  onSplitDown?: () => void;
+  onToggleZoom?: () => void;
   onDragSessionStart?: (sessionId: string) => void;
   onDragSessionEnd?: () => void;
   onUnauthorized?: () => void;
@@ -78,13 +83,16 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       isFocused,
       showPaneHeader,
       paneLabel,
-      splitDirection = 'horizontal',
+      isZoomed = false,
+      canSplitMore = true,
       onFocusPane,
       onStatusChange,
       onSessionUpdate,
       onSessionExit,
       onClosePane,
-      onToggleSplitDirection,
+      onSplitRight,
+      onSplitDown,
+      onToggleZoom,
       onDragSessionStart,
       onDragSessionEnd,
       onUnauthorized,
@@ -638,12 +646,16 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         }`}
         style={{ backgroundColor: theme.viewportBg }}
       >
-        {/* Split-view mini pane header (draggable to swap or change split orientation) */}
+        {/* Split-view mini pane header (draggable to swap/re-split; double-click to zoom) */}
         {showPaneHeader && (
           <div
             draggable
             data-testid={`pane-header-${sessionId}`}
-            title="Drag to swap panes or change split orientation"
+            title="Drag to move/swap pane • Double-click to zoom"
+            onDoubleClick={(e) => {
+              if ((e.target as HTMLElement).closest('button')) return;
+              onToggleZoom?.();
+            }}
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = 'move';
               try {
@@ -657,7 +669,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             onDragEnd={() => {
               onDragSessionEnd?.();
             }}
-            className="shrink-0 flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium bg-[#1e242c] border-b border-[#2d3540] text-[#e2e8f0] select-none cursor-grab active:cursor-grabbing"
+            className="shrink-0 flex items-center justify-between px-2 py-1 text-[11px] font-medium bg-[#1e242c] border-b border-[#2d3540] text-[#e2e8f0] select-none cursor-grab active:cursor-grabbing"
           >
             <div className="flex items-center gap-1.5 min-w-0">
               <GripVertical className="w-3.5 h-3.5 text-[#64748b] shrink-0" />
@@ -672,7 +684,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               />
               {paneLabel && (
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide ${
+                  className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold uppercase tracking-wide ${
                     isFocused
                       ? 'bg-[#0069ff] text-white'
                       : 'bg-[#262d38] text-[#94a3b8]'
@@ -682,9 +694,61 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                 </span>
               )}
               <span className="truncate font-mono text-[#e2e8f0]">{sessionName}</span>
+              {isZoomed && (
+                <span
+                  data-testid="pane-zoomed-badge"
+                  className="px-1.5 py-0 rounded text-[9.5px] font-semibold uppercase bg-[#0069ff]/25 text-[#93c5fd] border border-[#0080ff]/45 shrink-0"
+                >
+                  Zoomed
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-0.5 shrink-0">
-              {onToggleSplitDirection && (
+              {onSplitRight && (
+                <button
+                  type="button"
+                  draggable={false}
+                  disabled={!canSplitMore}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSplitRight();
+                  }}
+                  data-testid={`pane-split-right-${sessionId}`}
+                  title={canSplitMore ? 'Split pane right (Alt+Shift+D)' : 'Maximum 8 panes reached'}
+                  aria-label="Split pane right"
+                  className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#60a5fa] disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onSplitDown && (
+                <button
+                  type="button"
+                  draggable={false}
+                  disabled={!canSplitMore}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSplitDown();
+                  }}
+                  data-testid={`pane-split-down-${sessionId}`}
+                  title={canSplitMore ? 'Split pane down (Alt+Shift+S)' : 'Maximum 8 panes reached'}
+                  aria-label="Split pane down"
+                  className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#60a5fa] disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                >
+                  <Rows2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onToggleZoom && (
                 <button
                   type="button"
                   draggable={false}
@@ -695,25 +759,21 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onToggleSplitDirection();
+                    onToggleZoom();
                   }}
-                  data-testid="toggle-split-direction-btn"
-                  title={
-                    splitDirection === 'horizontal'
-                      ? 'Switch to top/bottom vertical split'
-                      : 'Switch to left/right horizontal split'
-                  }
-                  aria-label={
-                    splitDirection === 'horizontal'
-                      ? 'Switch to vertical split'
-                      : 'Switch to horizontal split'
-                  }
-                  className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#60a5fa] transition-colors"
+                  data-testid={`pane-zoom-${sessionId}`}
+                  title={isZoomed ? 'Unzoom pane (Alt+Shift+Z)' : 'Zoom pane (Alt+Shift+Z)'}
+                  aria-label={isZoomed ? 'Unzoom pane' : 'Zoom pane'}
+                  className={`p-0.5 rounded transition-colors ${
+                    isZoomed
+                      ? 'bg-[#0069ff] text-white'
+                      : 'hover:bg-[#262d38] text-[#94a3b8] hover:text-[#60a5fa]'
+                  }`}
                 >
-                  {splitDirection === 'horizontal' ? (
-                    <Rows2 className="w-3.5 h-3.5" />
+                  {isZoomed ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
                   ) : (
-                    <Columns2 className="w-3.5 h-3.5" />
+                    <Maximize2 className="w-3.5 h-3.5" />
                   )}
                 </button>
               )}
@@ -730,7 +790,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                     e.stopPropagation();
                     onClosePane();
                   }}
-                  title="Close split pane"
+                  data-testid={`pane-close-${sessionId}`}
+                  title="Close split pane (keeps session running)"
+                  aria-label="Close split pane"
                   className="p-0.5 rounded hover:bg-[#262d38] text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />

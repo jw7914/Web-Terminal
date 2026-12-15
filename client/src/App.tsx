@@ -16,11 +16,30 @@ import { clamp } from './utils/format';
 import { Sidebar } from './components/Sidebar';
 import { ConsoleToolbar } from './components/ConsoleToolbar';
 import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane';
+import { TerminalSplitTree } from './components/TerminalSplitTree';
 import {
-  TerminalDropOverlay,
-  type TerminalDropAction,
-  type TerminalSplitDirection,
-} from './components/TerminalDropOverlay';
+  MAX_PANES,
+  applyPresetLayout,
+  countLeaves,
+  createLeaf,
+  deserializePaneTree,
+  equalizeSplits,
+  findAdjacentLeaf,
+  findLeaf,
+  findLeafBySession,
+  listLeaves,
+  moveOrDropSession,
+  reconcilePaneTree,
+  removeLeaf,
+  replaceLeafSession,
+  serializePaneTree,
+  splitLeaf,
+  updateSplitRatio,
+  type DropZone,
+  type PaneNode,
+  type PanePreset,
+  type SplitDirection,
+} from './utils/paneTree';
 import { FilesDiffsPanel } from './components/FilesDiffsPanel';
 import { NewSessionModal } from './components/NewSessionModal';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -33,43 +52,23 @@ const STORAGE_FONT_KEY = 'termocean_font_size';
 const STORAGE_SIDEBAR_KEY = 'termocean_sidebar_open';
 const STORAGE_SESSION_ORDER_KEY = 'web_terminal_session_order';
 const STORAGE_EXPLORER_SPLIT_RATIO_KEY = 'termocean_explorer_split_ratio';
-const STORAGE_TERMINAL_SPLIT_RATIO_KEY = 'termocean_terminal_split_ratio';
-const STORAGE_TERMINAL_SPLIT_DIR_KEY = 'termocean_terminal_split_direction';
+const STORAGE_PANE_TREE_KEY = 'termocean_pane_tree';
 
-function loadSavedTerminalSplitRatio(): number {
+function loadSavedPaneTree(): PaneNode | null {
   try {
-    const raw = localStorage.getItem(STORAGE_TERMINAL_SPLIT_RATIO_KEY);
-    if (raw) {
-      const parsed = Number.parseFloat(raw);
-      if (Number.isFinite(parsed)) return clamp(parsed, 20, 80);
+    return deserializePaneTree(localStorage.getItem(STORAGE_PANE_TREE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function savePaneTree(root: PaneNode | null): void {
+  try {
+    if (!root) {
+      localStorage.removeItem(STORAGE_PANE_TREE_KEY);
+    } else {
+      localStorage.setItem(STORAGE_PANE_TREE_KEY, serializePaneTree(root));
     }
-  } catch {
-    // ignore
-  }
-  return 50;
-}
-
-function saveTerminalSplitRatio(ratio: number): void {
-  try {
-    localStorage.setItem(STORAGE_TERMINAL_SPLIT_RATIO_KEY, String(Math.round(ratio * 10) / 10));
-  } catch {
-    // ignore
-  }
-}
-
-function loadSavedTerminalSplitDirection(): TerminalSplitDirection {
-  try {
-    const raw = localStorage.getItem(STORAGE_TERMINAL_SPLIT_DIR_KEY);
-    if (raw === 'horizontal' || raw === 'vertical') return raw;
-  } catch {
-    // ignore
-  }
-  return 'horizontal';
-}
-
-function saveTerminalSplitDirection(dir: TerminalSplitDirection): void {
-  try {
-    localStorage.setItem(STORAGE_TERMINAL_SPLIT_DIR_KEY, dir);
   } catch {
     // ignore
   }
@@ -201,18 +200,10 @@ export const App: React.FC = () => {
   );
   const [explorerMounted, setExplorerMounted] = useState(false);
   const [lastExplorerTab, setLastExplorerTab] = useState<'files' | 'diffs'>('files');
-  const [splitMode, setSplitMode] = useState(false);
-  const [splitDirection, setSplitDirection] = useState<TerminalSplitDirection>(
-    loadSavedTerminalSplitDirection
-  );
-  const [terminalSplitRatio, setTerminalSplitRatio] = useState<number>(
-    loadSavedTerminalSplitRatio
-  );
-  const [isDraggingTerminalSplit, setIsDraggingTerminalSplit] = useState(false);
+  const [paneTree, setPaneTree] = useState<PaneNode | null>(null);
+  const [focusedPaneId, setFocusedPaneId] = useState<string | null>(null);
+  const [zoomedPaneId, setZoomedPaneId] = useState<string | null>(null);
   const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
-  const [primarySessionId, setPrimarySessionId] = useState<string | null>(null);
-  const [secondarySessionId, setSecondarySessionId] = useState<string | null>(null);
-  const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary');
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Terminal appearance
@@ -229,23 +220,23 @@ export const App: React.FC = () => {
   const [passkeysModalOpen, setPasskeysModalOpen] = useState(false);
 
   // Refs
-  const primaryPaneRef = useRef<TerminalPaneHandle>(null);
-  const secondaryPaneRef = useRef<TerminalPaneHandle>(null);
+  const paneHandlesRef = useRef<Map<string, TerminalPaneHandle>>(new Map());
   const consoleCardRef = useRef<HTMLDivElement>(null);
   const mainViewportRef = useRef<HTMLElement>(null);
-  const terminalPanesContainerRef = useRef<HTMLDivElement>(null);
   const explorerSplitRatioRef = useRef<number>(explorerSplitRatio);
   explorerSplitRatioRef.current = explorerSplitRatio;
-  const terminalSplitRatioRef = useRef<number>(terminalSplitRatio);
-  terminalSplitRatioRef.current = terminalSplitRatio;
   const dragFitRafRef = useRef<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
-  const terminalDragFitRafRef = useRef<number | null>(null);
-  const terminalDragCleanupRef = useRef<(() => void) | null>(null);
   const servicesRef = useRef<ServicesResponse | null>(services);
   servicesRef.current = services;
   const servicesLoadingRef = useRef<boolean>(servicesLoading);
   servicesLoadingRef.current = servicesLoading;
+  const paneTreeRef = useRef<PaneNode | null>(paneTree);
+  paneTreeRef.current = paneTree;
+  const focusedPaneIdRef = useRef<string | null>(focusedPaneId);
+  focusedPaneIdRef.current = focusedPaneId;
+  const sessionsRef = useRef<SessionInfo[]>(sessions);
+  sessionsRef.current = sessions;
   const bootstrappedRef = useRef(false);
   const isAuthorizedRef = useRef(false);
   const handlingUnauthorizedRef = useRef(false);
@@ -254,17 +245,50 @@ export const App: React.FC = () => {
     authStatus !== null && (!authStatus.authRequired || authStatus.authenticated);
   isAuthorizedRef.current = isAuthorized;
 
-  const activeSessionId =
-    splitMode && focusedPane === 'secondary' && secondarySessionId
-      ? secondarySessionId
-      : primarySessionId;
+  const leaves = useMemo(() => listLeaves(paneTree), [paneTree]);
+  const paneCount = leaves.length;
+  const canSplitMore = paneCount < MAX_PANES;
+
+  const paneIndexBySessionId = useMemo(() => {
+    const map: Record<string, number> = {};
+    leaves.forEach((leaf, idx) => {
+      map[leaf.sessionId] = idx + 1;
+    });
+    return map;
+  }, [leaves]);
+
+  const focusedLeaf = useMemo(() => {
+    if (focusedPaneId && paneTree) {
+      const found = findLeaf(paneTree, focusedPaneId);
+      if (found) return found;
+    }
+    return leaves[0] ?? null;
+  }, [focusedPaneId, paneTree, leaves]);
+
+  const activeSessionId = focusedLeaf?.sessionId ?? null;
 
   const getActivePaneHandle = useCallback((): TerminalPaneHandle | null => {
-    if (splitMode && focusedPane === 'secondary' && secondaryPaneRef.current) {
-      return secondaryPaneRef.current;
+    const targetId = focusedLeaf?.paneId ?? focusedPaneIdRef.current;
+    if (targetId) {
+      const handle = paneHandlesRef.current.get(targetId);
+      if (handle) return handle;
     }
-    return primaryPaneRef.current;
-  }, [splitMode, focusedPane]);
+    const first = paneHandlesRef.current.values().next();
+    return first.done ? null : first.value;
+  }, [focusedLeaf?.paneId]);
+
+  const focusPaneById = useCallback((paneId: string | null) => {
+    if (!paneId) return;
+    window.setTimeout(() => {
+      paneHandlesRef.current.get(paneId)?.focus();
+    }, 35);
+  }, []);
+
+  // Persist pane tree layout whenever it changes
+  useEffect(() => {
+    if (!isAuthorized || initialLoading) return;
+    savePaneTree(paneTree);
+  }, [isAuthorized, initialLoading, paneTree]);
 
   const activePaneStatus = activeSessionId ? paneStatuses[activeSessionId] ?? null : null;
 
@@ -318,10 +342,9 @@ export const App: React.FC = () => {
     setSessions([]);
     setServices(null);
     setServicesLoading(false);
-    setPrimarySessionId(null);
-    setSecondarySessionId(null);
-    setSplitMode(false);
-    setFocusedPane('primary');
+    setPaneTree(null);
+    setFocusedPaneId(null);
+    setZoomedPaneId(null);
     setActiveView('terminal');
     setExplorerSplit(false);
     setExplorerMounted(false);
@@ -389,6 +412,25 @@ export const App: React.FC = () => {
       const serverOrder = list.map((s) => s.id);
       setSessionOrder(serverOrder);
       saveSessionOrder(serverOrder);
+      if (paneTreeRef.current) {
+        const reconciled = reconcilePaneTree(paneTreeRef.current, serverOrder);
+        if (reconciled !== paneTreeRef.current) {
+          if (reconciled) {
+            setPaneTree(reconciled);
+            if (focusedPaneIdRef.current && !findLeaf(reconciled, focusedPaneIdRef.current)) {
+              setFocusedPaneId(listLeaves(reconciled)[0]?.paneId ?? null);
+            }
+          } else if (list.length > 0) {
+            const fallback = createLeaf(list[0].id);
+            setPaneTree(fallback);
+            setFocusedPaneId(fallback.paneId);
+          } else {
+            setPaneTree(null);
+            setFocusedPaneId(null);
+          }
+          setZoomedPaneId(null);
+        }
+      }
       return list;
     } catch {
       return null;
@@ -427,9 +469,19 @@ export const App: React.FC = () => {
         if (cancelled || !isAuthorizedRef.current) return;
 
         if (initialSessions && initialSessions.length > 0) {
-          const preferred =
-            initialSessions.find((s) => s.status === 'running') ?? initialSessions[0];
-          setPrimarySessionId(preferred.id);
+          const validIds = initialSessions.map((s) => s.id);
+          const restored = reconcilePaneTree(loadSavedPaneTree(), validIds);
+          if (restored) {
+            const firstLeaf = listLeaves(restored)[0];
+            setPaneTree(restored);
+            setFocusedPaneId(firstLeaf?.paneId ?? null);
+          } else {
+            const preferred =
+              initialSessions.find((s) => s.status === 'running') ?? initialSessions[0];
+            const leaf = createLeaf(preferred.id);
+            setPaneTree(leaf);
+            setFocusedPaneId(leaf.paneId);
+          }
         } else if (initialSessions !== null) {
           // Auto-create a fresh session so the user lands directly in a live terminal
           try {
@@ -441,7 +493,9 @@ export const App: React.FC = () => {
                 saveSessionOrder(next);
                 return next;
               });
-              setPrimarySessionId(created.id);
+              const leaf = createLeaf(created.id);
+              setPaneTree(leaf);
+              setFocusedPaneId(leaf.paneId);
             }
           } catch (err) {
             if (!cancelled && isAuthorizedRef.current) {
@@ -561,8 +615,9 @@ export const App: React.FC = () => {
     activeView === 'files' || activeView === 'diffs' ? activeView : lastExplorerTab;
 
   const fitTerminalsNow = useCallback(() => {
-    primaryPaneRef.current?.fit();
-    secondaryPaneRef.current?.fit();
+    for (const handle of paneHandlesRef.current.values()) {
+      handle.fit();
+    }
   }, []);
 
   // Re-fit terminals smoothly immediately & after sidebar transition or layout switch completes
@@ -578,8 +633,8 @@ export const App: React.FC = () => {
     };
   }, [
     sidebarOpen,
-    splitMode,
-    splitDirection,
+    paneCount,
+    zoomedPaneId,
     isFullscreen,
     showTerminal,
     explorerSplit,
@@ -605,7 +660,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
-      terminalDragCleanupRef.current?.();
     };
   }, []);
 
@@ -629,211 +683,88 @@ export const App: React.FC = () => {
     setDraggingSessionId(null);
   }, []);
 
-  const handleToggleSplitDirection = useCallback(() => {
-    setSplitDirection((prev) => {
-      const next: TerminalSplitDirection = prev === 'horizontal' ? 'vertical' : 'horizontal';
-      saveTerminalSplitDirection(next);
-      return next;
-    });
+  // Multi-pane split tree actions
+  const handleUpdatePaneSplitRatio = useCallback((splitId: string, ratio: number) => {
+    setPaneTree((prev) => (prev ? updateSplitRatio(prev, splitId, ratio) : prev));
   }, []);
 
-  const handleResetTerminalSplitRatio = useCallback(() => {
-    setTerminalSplitRatio(50);
-    terminalSplitRatioRef.current = 50;
-    saveTerminalSplitRatio(50);
+  const handleEqualizePanes = useCallback(() => {
+    setPaneTree((prev) => (prev ? equalizeSplits(prev) : prev));
     window.requestAnimationFrame(fitTerminalsNow);
-    window.setTimeout(fitTerminalsNow, 60);
+    window.setTimeout(fitTerminalsNow, 80);
   }, [fitTerminalsNow]);
 
-  const handleTerminalSplitPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      const container = terminalPanesContainerRef.current;
-      if (!container) return;
-
-      setIsDraggingTerminalSplit(true);
-      const horizontal = splitDirection === 'horizontal';
-      const prevCursor = document.body.style.cursor;
-      const prevUserSelect = document.body.style.userSelect;
-      document.body.style.cursor = horizontal ? 'col-resize' : 'row-resize';
-      document.body.style.userSelect = 'none';
-
-      const scheduleFit = () => {
-        if (terminalDragFitRafRef.current !== null) return;
-        terminalDragFitRafRef.current = window.requestAnimationFrame(() => {
-          terminalDragFitRafRef.current = null;
-          fitTerminalsNow();
-        });
-      };
-
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        const rect = container.getBoundingClientRect();
-        const rawPct = horizontal
-          ? ((moveEvent.clientX - rect.left) / Math.max(rect.width, 1)) * 100
-          : ((moveEvent.clientY - rect.top) / Math.max(rect.height, 1)) * 100;
-        const clamped = clamp(rawPct, 20, 80);
-        terminalSplitRatioRef.current = clamped;
-        setTerminalSplitRatio(clamped);
-        scheduleFit();
-      };
-
-      const cleanup = () => {
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', cleanup);
-        window.removeEventListener('pointercancel', cleanup);
-        terminalDragCleanupRef.current = null;
-        document.body.style.cursor = prevCursor;
-        document.body.style.userSelect = prevUserSelect;
-        if (terminalDragFitRafRef.current !== null) {
-          window.cancelAnimationFrame(terminalDragFitRafRef.current);
-          terminalDragFitRafRef.current = null;
-        }
-        setIsDraggingTerminalSplit(false);
-        saveTerminalSplitRatio(terminalSplitRatioRef.current);
-        window.requestAnimationFrame(fitTerminalsNow);
-        window.setTimeout(fitTerminalsNow, 80);
-      };
-
-      terminalDragCleanupRef.current = cleanup;
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', cleanup);
-      window.addEventListener('pointercancel', cleanup);
+  const handleToggleZoomPane = useCallback(
+    (explicitPaneId?: string) => {
+      const targetId = explicitPaneId ?? focusedLeaf?.paneId ?? null;
+      if (!targetId) return;
+      setZoomedPaneId((prev) => {
+        if (prev === targetId) return null;
+        if (countLeaves(paneTreeRef.current) <= 1) return null;
+        return targetId;
+      });
+      setFocusedPaneId(targetId);
+      window.setTimeout(() => {
+        fitTerminalsNow();
+        paneHandlesRef.current.get(targetId)?.focus();
+      }, 40);
     },
-    [splitDirection, fitTerminalsNow]
+    [focusedLeaf?.paneId, fitTerminalsNow]
   );
 
-  const handleTerminalSplitDividerKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLDivElement>) => {
-      const decKey = splitDirection === 'horizontal' ? 'ArrowLeft' : 'ArrowUp';
-      const incKey = splitDirection === 'horizontal' ? 'ArrowRight' : 'ArrowDown';
-      if (e.key === decKey || e.key === incKey) {
-        e.preventDefault();
-        const delta = e.key === decKey ? -2 : 2;
-        const next = clamp(terminalSplitRatioRef.current + delta, 20, 80);
-        terminalSplitRatioRef.current = next;
-        setTerminalSplitRatio(next);
-        saveTerminalSplitRatio(next);
-        window.requestAnimationFrame(fitTerminalsNow);
-      } else if (e.key === 'Home' || e.key === '0') {
-        e.preventDefault();
-        handleResetTerminalSplitRatio();
+  // Invariant: clear zoomedPaneId whenever pane count drops to <= 1 or the zoomed leaf no longer exists
+  useEffect(() => {
+    if (!zoomedPaneId) return;
+    if (!paneTree || paneCount <= 1 || !findLeaf(paneTree, zoomedPaneId)) {
+      setZoomedPaneId(null);
+    }
+  }, [paneTree, paneCount, zoomedPaneId]);
+
+  const handleClosePane = useCallback(
+    (paneId: string) => {
+      const currentTree = paneTreeRef.current;
+      if (!currentTree) return;
+      const res = removeLeaf(currentTree, paneId);
+      setPaneTree(res.root);
+      if (zoomedPaneId === paneId || countLeaves(res.root) <= 1) {
+        setZoomedPaneId(null);
       }
-    },
-    [splitDirection, fitTerminalsNow, handleResetTerminalSplitRatio]
-  );
-
-  const handleDropSessionOnTerminal = useCallback(
-    (draggedId: string, action: TerminalDropAction) => {
-      if (!draggedId || !sessions.some((s) => s.id === draggedId)) return;
-
-      const { zone, targetPane } = action;
-      const focusAfter = (pane: 'primary' | 'secondary') => {
-        window.setTimeout(() => {
-          if (pane === 'secondary') {
-            secondaryPaneRef.current?.focus();
-          } else {
-            primaryPaneRef.current?.focus();
-          }
-          fitTerminalsNow();
-        }, 40);
-      };
-
-      // Case 1 & 2: Single pane mode
-      if (!splitMode || !secondarySessionId) {
-        if (draggedId === primarySessionId) return;
-        if (!primarySessionId || zone === 'center') {
-          setPrimarySessionId(draggedId);
-          setFocusedPane('primary');
-          focusAfter('primary');
-          return;
-        }
-        const nextDir: TerminalSplitDirection =
-          zone === 'top' || zone === 'bottom' ? 'vertical' : 'horizontal';
-        setSplitDirection(nextDir);
-        saveTerminalSplitDirection(nextDir);
-        setSplitMode(true);
-        if (zone === 'left' || zone === 'top') {
-          setPrimarySessionId(draggedId);
-          setSecondarySessionId(primarySessionId);
-          setFocusedPane('primary');
-          focusAfter('primary');
-        } else {
-          setSecondarySessionId(draggedId);
-          setFocusedPane('secondary');
-          focusAfter('secondary');
-        }
-        return;
-      }
-
-      // Case 3: Already in split mode and dragging one of the active split panes
-      if (draggedId === primarySessionId || draggedId === secondarySessionId) {
-        const otherId =
-          draggedId === primarySessionId ? secondarySessionId : primarySessionId;
-        if (!otherId) return;
-
-        if (zone === 'center') {
-          if (draggedId === primarySessionId && targetPane === 'secondary') {
-            setPrimarySessionId(otherId);
-            setSecondarySessionId(draggedId);
-            setFocusedPane('secondary');
-            focusAfter('secondary');
-          } else if (draggedId === secondarySessionId && targetPane === 'primary') {
-            setPrimarySessionId(draggedId);
-            setSecondarySessionId(otherId);
-            setFocusedPane('primary');
-            focusAfter('primary');
-          }
-          return;
-        }
-
-        const nextDir: TerminalSplitDirection =
-          zone === 'top' || zone === 'bottom' ? 'vertical' : 'horizontal';
-        setSplitDirection(nextDir);
-        saveTerminalSplitDirection(nextDir);
-        if (zone === 'left' || zone === 'top') {
-          setPrimarySessionId(draggedId);
-          setSecondarySessionId(otherId);
-          setFocusedPane('primary');
-          focusAfter('primary');
-        } else {
-          setPrimarySessionId(otherId);
-          setSecondarySessionId(draggedId);
-          setFocusedPane('secondary');
-          focusAfter('secondary');
-        }
-        return;
-      }
-
-      // Case 4: Already in split mode and dragging a 3rd session
-      if (zone === 'center') {
-        if (targetPane === 'secondary') {
-          setSecondarySessionId(draggedId);
-          setFocusedPane('secondary');
-          focusAfter('secondary');
-        } else {
-          setPrimarySessionId(draggedId);
-          setFocusedPane('primary');
-          focusAfter('primary');
-        }
-        return;
-      }
-
-      const nextDir: TerminalSplitDirection =
-        zone === 'top' || zone === 'bottom' ? 'vertical' : 'horizontal';
-      setSplitDirection(nextDir);
-      saveTerminalSplitDirection(nextDir);
-      if (zone === 'left' || zone === 'top') {
-        setPrimarySessionId(draggedId);
-        setFocusedPane('primary');
-        focusAfter('primary');
+      if (res.nextFocusedPaneId) {
+        setFocusedPaneId(res.nextFocusedPaneId);
+        focusPaneById(res.nextFocusedPaneId);
       } else {
-        setSecondarySessionId(draggedId);
-        setFocusedPane('secondary');
-        focusAfter('secondary');
+        setFocusedPaneId(null);
       }
+      window.setTimeout(fitTerminalsNow, 50);
     },
-    [sessions, splitMode, primarySessionId, secondarySessionId, fitTerminalsNow]
+    [zoomedPaneId, focusPaneById, fitTerminalsNow]
+  );
+
+  const handleDropOnPane = useCallback(
+    (draggedId: string, targetPaneId: string, zone: DropZone) => {
+      setDraggingSessionId(null);
+      const currentTree = paneTreeRef.current;
+      if (!currentTree || !draggedId || !sessions.some((s) => s.id === draggedId)) return;
+
+      const res = moveOrDropSession(currentTree, draggedId, targetPaneId, zone);
+      if (!res) {
+        const alreadyInTree = findLeafBySession(currentTree, draggedId) !== null;
+        if (!alreadyInTree && zone !== 'center' && countLeaves(currentTree) >= MAX_PANES) {
+          setBannerError(`Maximum of ${MAX_PANES} split panes reached.`);
+        }
+        return;
+      }
+
+      setBannerError(null);
+      setPaneTree(res.root);
+      setZoomedPaneId(null);
+      setFocusedPaneId(res.focusedPaneId);
+      window.setTimeout(() => {
+        fitTerminalsNow();
+        paneHandlesRef.current.get(res.focusedPaneId)?.focus();
+      }, 40);
+    },
+    [sessions, fitTerminalsNow]
   );
 
   const handleToggleExplorerSplit = useCallback(() => {
@@ -945,7 +876,10 @@ export const App: React.FC = () => {
 
   // Session actions
   const handleCreateSession = useCallback(
-    async (input: CreateSessionInput = {}, targetPane?: 'primary' | 'secondary') => {
+    async (
+      input: CreateSessionInput = {},
+      splitTarget?: { targetPaneId: string; direction: SplitDirection } | null
+    ) => {
       setBannerError(null);
       try {
         const payload: CreateSessionInput = { ...input };
@@ -968,26 +902,38 @@ export const App: React.FC = () => {
           saveSessionOrder(next);
           return next;
         });
-        if (targetPane === 'secondary') {
-          setSecondarySessionId(created.id);
-          setSplitMode(true);
-          setFocusedPane('secondary');
-        } else if (splitMode && focusedPane === 'secondary' && !targetPane) {
-          setSecondarySessionId(created.id);
+
+        const currentTree = paneTreeRef.current;
+        if (splitTarget && currentTree) {
+          const res = splitLeaf(
+            currentTree,
+            splitTarget.targetPaneId,
+            splitTarget.direction,
+            created.id,
+            'after'
+          );
+          if (res) {
+            setPaneTree(res.root);
+            setZoomedPaneId(null);
+            setFocusedPaneId(res.newPaneId);
+            focusPaneById(res.newPaneId);
+          }
+        } else if (!currentTree) {
+          const leaf = createLeaf(created.id);
+          setPaneTree(leaf);
+          setFocusedPaneId(leaf.paneId);
+          focusPaneById(leaf.paneId);
         } else {
-          setPrimarySessionId(created.id);
-          setFocusedPane('primary');
+          const targetId = focusedPaneIdRef.current ?? listLeaves(currentTree)[0]?.paneId;
+          if (targetId) {
+            setPaneTree(replaceLeafSession(currentTree, targetId, created.id));
+            setFocusedPaneId(targetId);
+            focusPaneById(targetId);
+          }
         }
+
         if (!explorerSplit) {
           setActiveView('terminal');
-        } else {
-          window.setTimeout(() => {
-            if (targetPane === 'secondary' || (splitMode && focusedPane === 'secondary')) {
-              secondaryPaneRef.current?.focus();
-            } else {
-              primaryPaneRef.current?.focus();
-            }
-          }, 30);
         }
         return created;
       } catch (err) {
@@ -995,7 +941,7 @@ export const App: React.FC = () => {
         throw err;
       }
     },
-    [splitMode, focusedPane, explorerSplit]
+    [explorerSplit, focusPaneById]
   );
 
   const handleQuickCreateSession = useCallback(() => {
@@ -1007,29 +953,105 @@ export const App: React.FC = () => {
       if (!explorerSplit) {
         setActiveView('terminal');
       }
-      if (!splitMode) {
-        setPrimarySessionId(id);
-        setFocusedPane('primary');
-        setTimeout(() => primaryPaneRef.current?.focus(), 30);
+      const currentTree = paneTreeRef.current;
+      if (!currentTree) {
+        const leaf = createLeaf(id);
+        setPaneTree(leaf);
+        setFocusedPaneId(leaf.paneId);
+        focusPaneById(leaf.paneId);
         return;
       }
 
-      // In split mode: if already shown in one of the panes, focus it; otherwise load into focused pane
-      if (id === primarySessionId) {
-        setFocusedPane('primary');
-        setTimeout(() => primaryPaneRef.current?.focus(), 30);
-      } else if (id === secondarySessionId) {
-        setFocusedPane('secondary');
-        setTimeout(() => secondaryPaneRef.current?.focus(), 30);
-      } else if (focusedPane === 'secondary') {
-        setSecondarySessionId(id);
-        setTimeout(() => secondaryPaneRef.current?.focus(), 30);
-      } else {
-        setPrimarySessionId(id);
-        setTimeout(() => primaryPaneRef.current?.focus(), 30);
+      const existing = findLeafBySession(currentTree, id);
+      if (existing) {
+        setFocusedPaneId(existing.paneId);
+        if (zoomedPaneId && zoomedPaneId !== existing.paneId) {
+          setZoomedPaneId(null);
+        }
+        focusPaneById(existing.paneId);
+        return;
+      }
+
+      const targetId = focusedPaneIdRef.current ?? listLeaves(currentTree)[0]?.paneId;
+      if (targetId) {
+        setPaneTree(replaceLeafSession(currentTree, targetId, id));
+        setFocusedPaneId(targetId);
+        focusPaneById(targetId);
       }
     },
-    [splitMode, primarySessionId, secondarySessionId, focusedPane, explorerSplit]
+    [explorerSplit, zoomedPaneId, focusPaneById]
+  );
+
+  const handleSplitPane = useCallback(
+    async (
+      targetPaneId: string | null,
+      direction: SplitDirection,
+      explicitSessionId?: string
+    ) => {
+      const currentTree = paneTreeRef.current;
+      if (!currentTree) {
+        if (explicitSessionId) {
+          const leaf = createLeaf(explicitSessionId);
+          setPaneTree(leaf);
+          setFocusedPaneId(leaf.paneId);
+          focusPaneById(leaf.paneId);
+        } else {
+          await handleCreateSession({});
+        }
+        return;
+      }
+
+      if (explicitSessionId) {
+        const alreadyOpen = findLeafBySession(currentTree, explicitSessionId);
+        if (alreadyOpen) {
+          setFocusedPaneId(alreadyOpen.paneId);
+          if (zoomedPaneId && zoomedPaneId !== alreadyOpen.paneId) {
+            setZoomedPaneId(null);
+          }
+          focusPaneById(alreadyOpen.paneId);
+          return;
+        }
+      }
+
+      if (countLeaves(currentTree) >= MAX_PANES) {
+        setBannerError(`Maximum of ${MAX_PANES} split panes reached.`);
+        return;
+      }
+
+      const resolvedTargetId =
+        (targetPaneId && findLeaf(currentTree, targetPaneId) ? targetPaneId : null) ??
+        focusedPaneIdRef.current ??
+        listLeaves(currentTree)[0]?.paneId;
+      if (!resolvedTargetId) return;
+
+      const visibleIds = new Set(listLeaves(currentTree).map((l) => l.sessionId));
+      const candidateId =
+        explicitSessionId ??
+        sessions.find((s) => s.status === 'running' && !visibleIds.has(s.id))?.id ??
+        sessions.find((s) => !visibleIds.has(s.id))?.id ??
+        null;
+
+      if (candidateId) {
+        const res = splitLeaf(currentTree, resolvedTargetId, direction, candidateId, 'after');
+        if (res) {
+          setBannerError(null);
+          setPaneTree(res.root);
+          setZoomedPaneId(null);
+          setFocusedPaneId(res.newPaneId);
+          if (!explorerSplit) {
+            setActiveView('terminal');
+          }
+          focusPaneById(res.newPaneId);
+        }
+      } else {
+        try {
+          await handleCreateSession({}, { targetPaneId: resolvedTargetId, direction });
+        } catch {
+          // Error banner already shown
+        }
+      }
+    },
+    [sessions, zoomedPaneId, explorerSplit, focusPaneById, handleCreateSession]
   );
 
   const handleOpenInSplit = useCallback(
@@ -1037,53 +1059,191 @@ export const App: React.FC = () => {
       if (!explorerSplit) {
         setActiveView('terminal');
       }
-      if (!primarySessionId) {
-        setPrimarySessionId(id);
+      const currentTree = paneTreeRef.current;
+      if (!currentTree) {
+        const leaf = createLeaf(id);
+        setPaneTree(leaf);
+        setFocusedPaneId(leaf.paneId);
+        focusPaneById(leaf.paneId);
         return;
       }
-      if (id === primarySessionId) {
-        // Need another session for the right pane
-        const other = sessions.find((s) => s.id !== id);
-        if (other) {
-          setSecondarySessionId(other.id);
-          setSplitMode(true);
-          setFocusedPane('secondary');
-        } else {
-          await handleCreateSession({}, 'secondary');
-        }
+      const alreadyOpen = findLeafBySession(currentTree, id);
+      if (alreadyOpen) {
+        // Clicking split on an already-visible session splits that pane with a fresh/unused session
+        await handleSplitPane(alreadyOpen.paneId, 'horizontal');
       } else {
-        setSecondarySessionId(id);
-        setSplitMode(true);
-        setFocusedPane('secondary');
+        await handleSplitPane(focusedPaneIdRef.current, 'horizontal', id);
       }
     },
-    [primarySessionId, sessions, handleCreateSession, explorerSplit]
+    [explorerSplit, focusPaneById, handleSplitPane]
   );
 
-  const handleToggleSplitMode = useCallback(async () => {
-    if (splitMode) {
-      if (focusedPane === 'secondary' && secondarySessionId) {
-        setPrimarySessionId(secondarySessionId);
-      }
-      setSplitMode(false);
-      setFocusedPane('primary');
-      return;
-    }
+  const handleApplyLayoutPreset = useCallback(
+    async (preset: PanePreset) => {
+      const neededMap: Record<PanePreset, number> = {
+        single: 1,
+        'cols-2': 2,
+        'rows-2': 2,
+        'cols-3': 3,
+        'main-left': 3,
+        'grid-2x2': 4,
+      };
+      const needed = neededMap[preset];
+      const currentTree = paneTreeRef.current;
+      const currentLeaves = listLeaves(currentTree);
+      const focusedId =
+        (focusedPaneIdRef.current && findLeaf(currentTree, focusedPaneIdRef.current)?.sessionId) ||
+        currentLeaves[0]?.sessionId ||
+        null;
 
-    // Turn split mode ON
-    const other = sessions.find((s) => s.id !== primarySessionId);
-    if (other) {
-      setSecondarySessionId(other.id);
-      setSplitMode(true);
-      setFocusedPane('secondary');
-    } else {
-      try {
-        await handleCreateSession({}, 'secondary');
-      } catch {
-        // Error banner already shown
+      const chosen: string[] = [];
+      const seen = new Set<string>();
+      const pushUnique = (id: string | null | undefined) => {
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        chosen.push(id);
+      };
+
+      pushUnique(focusedId);
+      for (const leaf of currentLeaves) pushUnique(leaf.sessionId);
+      for (const s of sessions) {
+        if (chosen.length >= needed) break;
+        if (s.status === 'running') pushUnique(s.id);
       }
-    }
-  }, [splitMode, focusedPane, secondarySessionId, sessions, primarySessionId, handleCreateSession]);
+      for (const s of sessions) {
+        if (chosen.length >= needed) break;
+        pushUnique(s.id);
+      }
+
+      // Auto-spawn any additional sessions required by the preset
+      const createdList: SessionInfo[] = [];
+      let creationFailed = false;
+      while (chosen.length < needed) {
+        try {
+          const created = await api.createSession({});
+          createdList.push(created);
+          pushUnique(created.id);
+        } catch (err) {
+          creationFailed = true;
+          setBannerError(
+            err instanceof Error ? err.message : 'Failed to create session for layout preset'
+          );
+          break;
+        }
+      }
+
+      if (createdList.length > 0) {
+        setSessions((prev) => {
+          const existing = new Set(prev.map((s) => s.id));
+          return [...prev, ...createdList.filter((c) => !existing.has(c.id))];
+        });
+        setSessionOrder((prev) => {
+          const next = [...prev];
+          for (const c of createdList) {
+            if (!next.includes(c.id)) next.push(c.id);
+          }
+          saveSessionOrder(next);
+          return next;
+        });
+      }
+
+      const nextTree = applyPresetLayout(chosen.slice(0, needed), preset);
+      if (nextTree) {
+        if (!creationFailed) {
+          setBannerError(null);
+        }
+        setPaneTree(nextTree);
+        setZoomedPaneId(null);
+        const keepLeaf =
+          (focusedId ? findLeafBySession(nextTree, focusedId) : null) ?? listLeaves(nextTree)[0];
+        if (keepLeaf) {
+          setFocusedPaneId(keepLeaf.paneId);
+          focusPaneById(keepLeaf.paneId);
+        }
+        window.setTimeout(fitTerminalsNow, 60);
+      }
+    },
+    [sessions, focusPaneById, fitTerminalsNow]
+  );
+
+  // tmux-style keyboard shortcuts (capture phase so xterm never receives leaked ANSI escapes; ignores non-xterm editable controls)
+  useEffect(() => {
+    if (!isAuthorized || !showTerminal) return;
+    const isNonXtermEditable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT') return true;
+      if (tag === 'TEXTAREA') {
+        return !target.classList.contains('xterm-helper-textarea');
+      }
+      if (target.isContentEditable || target.closest('[contenteditable="true"]')) return true;
+      return false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      if (newModalOpen || confirmDeleteSession !== null || pasteModalOpen || passkeysModalOpen) {
+        return;
+      }
+      if (isNonXtermEditable(e.target)) return;
+
+      const currentTree = paneTreeRef.current;
+      const curFocusId = focusedPaneIdRef.current ?? listLeaves(currentTree)[0]?.paneId ?? null;
+
+      if (!e.shiftKey) {
+        const dirMap: Record<string, 'left' | 'right' | 'up' | 'down'> = {
+          ArrowLeft: 'left',
+          ArrowRight: 'right',
+          ArrowUp: 'up',
+          ArrowDown: 'down',
+        };
+        const dir = dirMap[e.key];
+        if (dir && currentTree && curFocusId && countLeaves(currentTree) > 1 && !zoomedPaneId) {
+          const nextId = findAdjacentLeaf(currentTree, curFocusId, dir);
+          if (nextId) {
+            e.preventDefault();
+            e.stopPropagation();
+            setFocusedPaneId(nextId);
+            focusPaneById(nextId);
+          }
+        }
+        return;
+      }
+
+      const code = e.code;
+      if (code === 'KeyZ' && currentTree && curFocusId && countLeaves(currentTree) > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleToggleZoomPane(curFocusId);
+      } else if (code === 'KeyE' && currentTree && countLeaves(currentTree) > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleEqualizePanes();
+      } else if (code === 'KeyD') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleSplitPane(curFocusId, 'horizontal');
+      } else if (code === 'KeyS') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleSplitPane(curFocusId, 'vertical');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    isAuthorized,
+    showTerminal,
+    newModalOpen,
+    confirmDeleteSession,
+    pasteModalOpen,
+    passkeysModalOpen,
+    zoomedPaneId,
+    focusPaneById,
+    handleToggleZoomPane,
+    handleEqualizePanes,
+    handleSplitPane,
+  ]);
 
   const handleRenameSession = useCallback(async (id: string, name: string) => {
     try {
@@ -1094,48 +1254,50 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const executeDeleteSession = useCallback(
-    async (session: SessionInfo) => {
-      try {
-        await api.deleteSession(session.id);
-        setSessions((prev) => {
-          const remaining = prev.filter((s) => s.id !== session.id);
+  const executeDeleteSession = useCallback(async (session: SessionInfo) => {
+    try {
+      await api.deleteSession(session.id);
 
-          if (session.id === primarySessionId) {
-            const fallback =
-              remaining.find((s) => s.id !== secondarySessionId) ?? remaining[0] ?? null;
-            setPrimarySessionId(fallback ? fallback.id : null);
-          }
+      const remaining = sessionsRef.current.filter((s) => s.id !== session.id);
+      const remainingIds = remaining.map((s) => s.id);
+      const pruned = reconcilePaneTree(paneTreeRef.current, remainingIds);
 
-          if (session.id === secondarySessionId) {
-            const fallback = remaining.find((s) => s.id !== primarySessionId) ?? null;
-            if (fallback) {
-              setSecondarySessionId(fallback.id);
-            } else {
-              setSecondarySessionId(null);
-              setSplitMode(false);
-              setFocusedPane('primary');
-            }
-          }
+      let nextTree: PaneNode | null = pruned;
+      let nextFocusId: string | null = focusedPaneIdRef.current;
 
-          return remaining;
-        });
-        setSessionOrder((prev) => {
-          const next = prev.filter((id) => id !== session.id);
-          saveSessionOrder(next);
-          return next;
-        });
-        setPaneStatuses((prev) => {
-          const next = { ...prev };
-          delete next[session.id];
-          return next;
-        });
-      } catch (err) {
-        setBannerError(err instanceof Error ? err.message : 'Failed to close session');
+      if (nextTree) {
+        if (!nextFocusId || !findLeaf(nextTree, nextFocusId)) {
+          nextFocusId = listLeaves(nextTree)[0]?.paneId ?? null;
+        }
+      } else if (remaining.length > 0) {
+        const fallbackLeaf = createLeaf(remaining[0].id);
+        nextTree = fallbackLeaf;
+        nextFocusId = fallbackLeaf.paneId;
+      } else {
+        nextFocusId = null;
       }
-    },
-    [primarySessionId, secondarySessionId]
-  );
+
+      setSessions(remaining);
+      setPaneTree(nextTree);
+      setFocusedPaneId(nextFocusId);
+      setZoomedPaneId((prevZoom) => {
+        if (!prevZoom || !nextTree || countLeaves(nextTree) <= 1) return null;
+        return findLeaf(nextTree, prevZoom) ? prevZoom : null;
+      });
+      setSessionOrder((prev) => {
+        const next = prev.filter((id) => id !== session.id);
+        saveSessionOrder(next);
+        return next;
+      });
+      setPaneStatuses((prev) => {
+        const next = { ...prev };
+        delete next[session.id];
+        return next;
+      });
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : 'Failed to close session');
+    }
+  }, []);
 
   const handleRequestDeleteSession = useCallback(
     (session: SessionInfo) => {
@@ -1259,12 +1421,23 @@ export const App: React.FC = () => {
     }
   }, [isFullscreen]);
 
-  const primarySession = sessions.find((s) => s.id === primarySessionId) ?? null;
-  const secondarySession = sessions.find((s) => s.id === secondarySessionId) ?? null;
-  const activeSessionObj =
-    splitMode && focusedPane === 'secondary' && secondarySession
-      ? secondarySession
-      : primarySession;
+  const sessionsById = useMemo(() => {
+    const map = new Map<string, SessionInfo>();
+    for (const s of sessions) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [sessions]);
+
+  const sessionNamesById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of sessions) {
+      map[s.id] = s.name;
+    }
+    return map;
+  }, [sessions]);
+
+  const activeSessionObj = activeSessionId ? sessionsById.get(activeSessionId) ?? null : null;
   const activeSessionCwd = activeSessionObj?.cwd || system?.cwd || '';
 
   // Minimal dark loading screen while checking auth status
@@ -1328,10 +1501,9 @@ export const App: React.FC = () => {
         servicesLoading={servicesLoading}
         onRefreshServices={(force) => void fetchServices(Boolean(force))}
         sessions={orderedSessions}
-        primarySessionId={primarySessionId}
-        secondarySessionId={secondarySessionId}
-        splitMode={splitMode}
-        splitDirection={splitDirection}
+        paneIndexBySessionId={paneIndexBySessionId}
+        focusedSessionId={activeSessionId}
+        paneCount={paneCount}
         activeSessionId={activeSessionId}
         fontSize={fontSize}
         themeId={themeId}
@@ -1370,11 +1542,11 @@ export const App: React.FC = () => {
             onChangeView={handleChangeView}
             onToggleExplorerSplit={handleToggleExplorerSplit}
             sessions={orderedSessions}
-            primarySessionId={primarySessionId}
-            secondarySessionId={secondarySessionId}
-            splitMode={splitMode}
-            splitDirection={splitDirection}
-            focusedPane={focusedPane}
+            paneIndexBySessionId={paneIndexBySessionId}
+            focusedSessionId={activeSessionId}
+            paneCount={paneCount}
+            isZoomed={zoomedPaneId !== null}
+            canSplitMore={canSplitMore}
             activePaneStatus={activePaneStatus}
             isFullscreen={isFullscreen}
             onSelectSession={handleSelectSession}
@@ -1383,7 +1555,11 @@ export const App: React.FC = () => {
             onReorderSessions={handleReorderSessions}
             onDragSessionStart={handleDragSessionStart}
             onDragSessionEnd={handleDragSessionEnd}
-            onToggleSplitMode={() => void handleToggleSplitMode()}
+            onSplitRight={() => void handleSplitPane(focusedLeaf?.paneId ?? null, 'horizontal')}
+            onSplitDown={() => void handleSplitPane(focusedLeaf?.paneId ?? null, 'vertical')}
+            onApplyLayoutPreset={(preset) => void handleApplyLayoutPreset(preset)}
+            onEqualizePanes={handleEqualizePanes}
+            onToggleZoomPane={() => handleToggleZoomPane()}
             onToggleSearch={() => getActivePaneHandle()?.toggleSearch()}
             onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
             onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
@@ -1442,7 +1618,7 @@ export const App: React.FC = () => {
                   <div className="w-8 h-8 rounded-full border-2 border-[#0069ff] border-t-transparent animate-spin" />
                   <p className="text-[13px] font-medium">Initializing Web Console...</p>
                 </div>
-              ) : !primarySession ? (
+              ) : !paneTree || paneCount === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center bg-[#0b1220] text-slate-300 gap-4 p-6 text-center">
                   <div className="w-12 h-12 rounded-xl bg-[#0069ff]/15 border border-[#0069ff]/30 flex items-center justify-center text-[#3b9eff]">
                     <Terminal className="w-6 h-6" />
@@ -1465,152 +1641,59 @@ export const App: React.FC = () => {
                   </button>
                 </div>
               ) : (
-                <div
-                  ref={terminalPanesContainerRef}
-                  data-terminal-split-direction={splitDirection}
-                  className={`flex-1 flex min-h-0 min-w-0 overflow-hidden ${
-                    splitMode && secondarySession && splitDirection === 'vertical'
-                      ? 'flex-col'
-                      : 'flex-row'
-                  }`}
-                >
-                  {/* Primary (Left / Top) Terminal Pane wrapper kept stable across split toggles */}
-                  <div
-                    style={
-                      splitMode && secondarySession
-                        ? splitDirection === 'horizontal'
-                          ? {
-                              flexBasis: `${terminalSplitRatio}%`,
-                              width: `${terminalSplitRatio}%`,
-                            }
-                          : {
-                              flexBasis: `${terminalSplitRatio}%`,
-                              height: `${terminalSplitRatio}%`,
-                            }
-                        : undefined
-                    }
-                    className={
-                      splitMode && secondarySession
-                        ? 'shrink-0 flex min-h-0 min-w-0 overflow-hidden'
-                        : 'flex-1 flex min-h-0 min-w-0 overflow-hidden'
-                    }
-                  >
-                    <TerminalPane
-                      key={primarySession.id}
-                      ref={primaryPaneRef}
-                      sessionId={primarySession.id}
-                      sessionName={primarySession.name}
-                      themeId={themeId}
-                      fontSize={fontSize}
-                      isFocused={!splitMode || focusedPane === 'primary'}
-                      showPaneHeader={splitMode}
-                      paneLabel={splitDirection === 'vertical' ? 'Top' : 'Left'}
-                      splitDirection={splitDirection}
-                      onFocusPane={() => setFocusedPane('primary')}
-                      onStatusChange={handlePaneStatusChange}
-                      onSessionUpdate={handleSessionUpdate}
-                      onSessionExit={handleSessionExit}
-                      onUnauthorized={handleUnauthorized}
-                      onToggleSplitDirection={handleToggleSplitDirection}
-                      onDragSessionStart={handleDragSessionStart}
-                      onDragSessionEnd={handleDragSessionEnd}
-                      onClosePane={
-                        splitMode && secondarySession
-                          ? () => {
-                              setPrimarySessionId(secondarySession.id);
-                              setSecondarySessionId(null);
-                              setSplitMode(false);
-                              setFocusedPane('primary');
-                            }
-                          : undefined
-                      }
-                    />
-                  </div>
-
-                  {/* Draggable Terminal Split Divider */}
-                  {splitMode && secondarySession && (
-                    <div
-                      role="separator"
-                      tabIndex={0}
-                      aria-orientation={splitDirection === 'horizontal' ? 'vertical' : 'horizontal'}
-                      aria-label="Resize split terminal panes"
-                      aria-valuenow={Math.round(terminalSplitRatio)}
-                      aria-valuemin={20}
-                      aria-valuemax={80}
-                      data-testid="terminal-split-divider"
-                      title="Drag to resize • Double-click to reset 50/50"
-                      onPointerDown={handleTerminalSplitPointerDown}
-                      onDoubleClick={handleResetTerminalSplitRatio}
-                      onKeyDown={handleTerminalSplitDividerKeyDown}
-                      className={`group shrink-0 select-none touch-none flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[#0080ff] ${
-                        splitDirection === 'horizontal'
-                          ? 'w-1.5 cursor-col-resize border-x border-[#1e2c45]'
-                          : 'h-1.5 cursor-row-resize border-y border-[#1e2c45]'
-                      } ${
-                        isDraggingTerminalSplit
-                          ? 'bg-[#0069ff]/45 border-[#0080ff]'
-                          : 'bg-[#121824] hover:bg-[#0069ff]/30'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`rounded-full transition-colors ${
-                          splitDirection === 'horizontal' ? 'w-0.5 h-8' : 'h-0.5 w-8'
-                        } ${
-                          isDraggingTerminalSplit
-                            ? 'bg-[#60a5fa]'
-                            : 'bg-[#334155] group-hover:bg-[#60a5fa]'
-                        }`}
-                      />
-                    </div>
-                  )}
-
-                  {/* Secondary (Right / Bottom) Terminal Pane when Split Mode is active */}
-                  {splitMode && secondarySession && (
-                    <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+                <TerminalSplitTree
+                  root={paneTree}
+                  focusedPaneId={focusedLeaf?.paneId ?? null}
+                  zoomedPaneId={zoomedPaneId}
+                  draggingSessionId={draggingSessionId}
+                  sessionNamesById={sessionNamesById}
+                  onUpdateRatio={handleUpdatePaneSplitRatio}
+                  onDropOnPane={handleDropOnPane}
+                  onLayoutResize={fitTerminalsNow}
+                  renderLeaf={({
+                    paneId,
+                    sessionId,
+                    paneIndex,
+                    totalPanes,
+                    isFocused,
+                    isZoomed,
+                  }) => {
+                    const sess = sessionsById.get(sessionId);
+                    if (!sess) return null;
+                    const showHeader = totalPanes > 1;
+                    return (
                       <TerminalPane
-                        key={`split-${secondarySession.id}`}
-                        ref={secondaryPaneRef}
-                        sessionId={secondarySession.id}
-                        sessionName={secondarySession.name}
+                        key={sess.id}
+                        ref={(handle) => {
+                          if (handle) {
+                            paneHandlesRef.current.set(paneId, handle);
+                          } else {
+                            paneHandlesRef.current.delete(paneId);
+                          }
+                        }}
+                        sessionId={sess.id}
+                        sessionName={sess.name}
                         themeId={themeId}
                         fontSize={fontSize}
-                        isFocused={focusedPane === 'secondary'}
-                        showPaneHeader={true}
-                        paneLabel={splitDirection === 'vertical' ? 'Bottom' : 'Right'}
-                        splitDirection={splitDirection}
-                        onFocusPane={() => setFocusedPane('secondary')}
+                        isFocused={isFocused}
+                        showPaneHeader={showHeader}
+                        paneLabel={`#${paneIndex + 1}`}
+                        isZoomed={isZoomed}
+                        canSplitMore={canSplitMore}
+                        onFocusPane={() => setFocusedPaneId(paneId)}
                         onStatusChange={handlePaneStatusChange}
                         onSessionUpdate={handleSessionUpdate}
                         onSessionExit={handleSessionExit}
                         onUnauthorized={handleUnauthorized}
-                        onToggleSplitDirection={handleToggleSplitDirection}
+                        onSplitRight={() => void handleSplitPane(paneId, 'horizontal')}
+                        onSplitDown={() => void handleSplitPane(paneId, 'vertical')}
+                        onToggleZoom={() => handleToggleZoomPane(paneId)}
                         onDragSessionStart={handleDragSessionStart}
                         onDragSessionEnd={handleDragSessionEnd}
-                        onClosePane={() => {
-                          setSplitMode(false);
-                          setFocusedPane('primary');
-                        }}
+                        onClosePane={showHeader ? () => handleClosePane(paneId) : undefined}
                       />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Drag-and-Drop Terminal Split Capture & Preview Overlay */}
-              {draggingSessionId && primarySession && (
-                <TerminalDropOverlay
-                  draggingSessionId={draggingSessionId}
-                  draggingSessionName={
-                    sessions.find((s) => s.id === draggingSessionId)?.name
-                  }
-                  primarySessionId={primarySessionId}
-                  secondarySessionId={secondarySessionId}
-                  splitMode={splitMode && Boolean(secondarySession)}
-                  splitDirection={splitDirection}
-                  terminalSplitRatio={terminalSplitRatio}
-                  onDropSession={handleDropSessionOnTerminal}
-                  onDragEndCleanup={handleDragSessionEnd}
+                    );
+                  }}
                 />
               )}
             </div>

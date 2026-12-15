@@ -32,10 +32,9 @@ interface SidebarProps {
   servicesLoading?: boolean;
   onRefreshServices?: (force?: boolean) => void;
   sessions: SessionInfo[];
-  primarySessionId: string | null;
-  secondarySessionId: string | null;
-  splitMode: boolean;
-  splitDirection?: 'horizontal' | 'vertical';
+  paneIndexBySessionId: Record<string, number>;
+  focusedSessionId: string | null;
+  paneCount: number;
   activeSessionId: string | null;
   fontSize: number;
   themeId: TerminalThemeId;
@@ -70,10 +69,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   servicesLoading = false,
   onRefreshServices,
   sessions,
-  primarySessionId,
-  secondarySessionId,
-  splitMode,
-  splitDirection = 'horizontal',
+  paneIndexBySessionId,
+  focusedSessionId,
+  paneCount,
   activeSessionId,
   fontSize,
   themeId,
@@ -373,9 +371,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 <ul className="space-y-1">
                   {sessions.map((session) => {
-                    const isPrimary = session.id === primarySessionId;
-                    const isSecondary = splitMode && session.id === secondarySessionId;
-                    const isActive = isPrimary || isSecondary;
+                    const paneNumber = paneIndexBySessionId[session.id];
+                    const isFocusedPane = session.id === focusedSessionId;
+                    const isVisibleInSplit = paneNumber !== undefined;
+                    const isActive = isFocusedPane || isVisibleInSplit;
                     const isEditing = editingId === session.id;
                     const isDragging = draggedSessionId === session.id;
                     const showDropBefore =
@@ -462,9 +461,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           className={`group relative rounded-md px-2.5 py-1.5 transition-colors cursor-pointer border ${
                             isDragging ? 'opacity-45' : ''
                           } ${
-                            isPrimary
+                            isFocusedPane
                               ? 'bg-[#0069ff] border-[#3b9eff]/50 text-white shadow-sm'
-                              : isSecondary
+                              : isVisibleInSplit
                                 ? 'bg-[#0069ff]/25 border-[#0080ff]/50 text-white'
                                 : 'bg-transparent border-transparent text-slate-200 hover:bg-white/[0.08]'
                           }`}
@@ -588,7 +587,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <div className="mt-1 flex items-center gap-1 flex-wrap pl-3.5">
                             <span
                               className={`text-[9.5px] font-mono px-1.5 py-0.2 rounded ${
-                                isPrimary
+                                isFocusedPane
                                   ? 'bg-black/20 text-blue-100'
                                   : 'bg-white/10 text-slate-300'
                               }`}
@@ -598,7 +597,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             {session.pid !== null && session.pid > 0 && (
                               <span
                                 className={`text-[9.5px] font-mono px-1.5 py-0.2 rounded ${
-                                  isPrimary
+                                  isFocusedPane
                                     ? 'bg-black/20 text-blue-100'
                                     : 'bg-white/10 text-slate-300'
                                 }`}
@@ -606,14 +605,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 PID {session.pid}
                               </span>
                             )}
-                            {isPrimary && splitMode && (
-                              <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-white/20 text-white">
-                                {splitDirection === 'vertical' ? 'Top' : 'Left'}
-                              </span>
-                            )}
-                            {isSecondary && splitMode && (
-                              <span className="text-[9.5px] font-semibold px-1.5 py-0.2 rounded bg-[#0080ff]/40 text-blue-100">
-                                {splitDirection === 'vertical' ? 'Bottom' : 'Right'}
+                            {paneCount > 1 && paneNumber !== undefined && (
+                              <span
+                                className={`text-[9.5px] font-mono font-semibold px-1.5 py-0.2 rounded ${
+                                  isFocusedPane
+                                    ? 'bg-white/25 text-white'
+                                    : 'bg-[#0080ff]/40 text-blue-100'
+                                }`}
+                              >
+                                Pane {paneNumber}
                               </span>
                             )}
                           </div>
