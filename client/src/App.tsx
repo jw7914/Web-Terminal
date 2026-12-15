@@ -249,6 +249,7 @@ export const App: React.FC = () => {
   const [isWideViewport, setIsWideViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const [mobileViewportHeight, setMobileViewportHeight] = useState<number | null>(null);
   const [explorerMounted, setExplorerMounted] = useState<boolean>(() =>
     Boolean(initialUrl.split || (initialUrl.view && initialUrl.view !== 'terminal'))
   );
@@ -802,6 +803,44 @@ export const App: React.FC = () => {
       handle.fit();
     }
   }, []);
+
+  // Track iOS Safari / mobile visualViewport so bottom-docked keybar stays above Safari chrome & virtual keyboard
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    let rafId: number | null = null;
+    const syncVisualViewport = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (window.innerWidth < 1024 && vv.height > 0) {
+          const nextH = Math.round(vv.height);
+          setMobileViewportHeight((prev) => (prev === nextH ? prev : nextH));
+          if (vv.offsetTop > 0) {
+            window.scrollTo(0, 0);
+          }
+        } else {
+          setMobileViewportHeight((prev) => (prev === null ? prev : null));
+        }
+        fitTerminalsNow();
+      });
+    };
+
+    syncVisualViewport();
+    vv.addEventListener('resize', syncVisualViewport);
+    vv.addEventListener('scroll', syncVisualViewport);
+    window.addEventListener('resize', syncVisualViewport);
+    window.addEventListener('orientationchange', syncVisualViewport);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      vv.removeEventListener('resize', syncVisualViewport);
+      vv.removeEventListener('scroll', syncVisualViewport);
+      window.removeEventListener('resize', syncVisualViewport);
+      window.removeEventListener('orientationchange', syncVisualViewport);
+    };
+  }, [fitTerminalsNow]);
 
   // Re-fit terminals smoothly immediately & after sidebar transition or layout switch completes
   useEffect(() => {
@@ -1638,7 +1677,7 @@ export const App: React.FC = () => {
     return (
       <div
         data-testid="auth-loading"
-        className="h-screen w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] gap-3.5"
+        className="h-dvh w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] gap-3.5"
       >
         <div className="w-10 h-10 rounded-xl bg-[#0069ff] flex items-center justify-center shadow-lg shadow-[#0069ff]/35">
           <Terminal className="w-5 h-5 text-white" strokeWidth={2.4} />
@@ -1654,7 +1693,7 @@ export const App: React.FC = () => {
   // Network/server error while fetching initial auth status
   if (!authStatus) {
     return (
-      <div className="h-screen w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] p-6">
+      <div className="h-dvh w-screen flex flex-col items-center justify-center bg-[#0b1220] text-[#f1f5f9] p-6">
         <div className="w-full max-w-sm rounded-2xl bg-[#1b2028] border border-[#2d3540] p-6 text-center space-y-4 shadow-2xl">
           <div className="w-10 h-10 rounded-xl bg-red-500/15 border border-red-500/35 text-red-400 flex items-center justify-center mx-auto">
             <AlertCircle className="w-5 h-5" />
@@ -1684,7 +1723,10 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-[#0b1220] text-[#031b4e]">
+    <div
+      style={mobileViewportHeight !== null ? { height: `${mobileViewportHeight}px` } : undefined}
+      className="h-dvh w-screen flex overflow-hidden bg-[#0b1220] text-[#031b4e]"
+    >
       {/* Left Collapsible DigitalOcean Navy Sidebar */}
       <Sidebar
         open={sidebarOpen}
@@ -1722,8 +1764,13 @@ export const App: React.FC = () => {
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <div
           ref={consoleCardRef}
+          style={
+            isFullscreen && mobileViewportHeight !== null
+              ? { height: `${mobileViewportHeight}px` }
+              : undefined
+          }
           className={`flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden ${
-            isFullscreen ? 'fixed inset-0 z-50 bg-[#0b1220]' : ''
+            isFullscreen ? 'fixed inset-0 h-dvh z-50 bg-[#0b1220]' : ''
           }`}
         >
           {/* Single Ultra-Slim Top Bar (40px) */}

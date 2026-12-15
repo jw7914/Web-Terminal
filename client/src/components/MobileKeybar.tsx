@@ -279,7 +279,7 @@ export const MobileKeybar: React.FC<MobileKeybarProps> = ({
         data-testid="mobile-keybar-expand-btn"
         aria-label="Show touch keybar"
         title="Show touch keybar (Arrows & agy)"
-        className="md:hidden absolute bottom-2.5 left-2.5 z-10 h-8 px-2.5 rounded-full bg-[#1b2028]/90 hover:bg-[#262d38] border border-[#2d3540] text-[#94a3b8] hover:text-[#f1f5f9] text-[11px] font-medium shadow-md shadow-black/40 backdrop-blur-sm inline-flex items-center gap-1.5 touch-manipulation select-none transition-colors"
+        className="md:hidden absolute bottom-[calc(0.625rem+env(safe-area-inset-bottom,0px))] left-2.5 z-10 h-8 px-2.5 rounded-full bg-[#1b2028]/90 hover:bg-[#262d38] border border-[#2d3540] text-[#94a3b8] hover:text-[#f1f5f9] text-[11px] font-medium shadow-md shadow-black/40 backdrop-blur-sm inline-flex items-center gap-1.5 touch-manipulation select-none transition-colors"
       >
         <Keyboard className="w-3.5 h-3.5 text-[#3b9eff]" />
         <span>Keys</span>
@@ -292,7 +292,8 @@ export const MobileKeybar: React.FC<MobileKeybarProps> = ({
       data-testid="mobile-keybar"
       role="toolbar"
       aria-label="Touch terminal and agy keybar"
-      className="w-full max-w-full min-w-0 shrink-0 overflow-hidden bg-[#161b22] border-t border-[#2d3540] px-1.5 py-1.5 select-none z-20"
+      style={{ paddingBottom: 'calc(0.375rem + env(safe-area-inset-bottom, 0px))' }}
+      className="w-full max-w-full min-w-0 shrink-0 overflow-hidden bg-[#161b22] border-t border-[#2d3540] px-1.5 pt-1.5 select-none z-20"
     >
       {/* Single Compact Horizontally Scrollable Row: Core TUI + Arrows + Enter/LF | agy keys & commands */}
       <div className="flex items-center gap-1.5 min-w-0 w-full">

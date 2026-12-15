@@ -992,7 +992,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               e.stopPropagation();
               handleScrollToBottom(false);
             }}
-            className="absolute bottom-3 right-3 z-20 min-h-[36px] px-3 py-1.5 rounded-full bg-[#1b2028]/95 hover:bg-[#262d38] active:bg-[#0069ff] border border-[#3b9eff]/50 text-[#f1f5f9] text-[12px] font-semibold shadow-lg shadow-black/50 backdrop-blur-sm inline-flex items-center gap-1.5 touch-manipulation select-none transition-colors"
+            className="absolute bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] right-3 z-20 min-h-[36px] px-3 py-1.5 rounded-full bg-[#1b2028]/95 hover:bg-[#262d38] active:bg-[#0069ff] border border-[#3b9eff]/50 text-[#f1f5f9] text-[12px] font-semibold shadow-lg shadow-black/50 backdrop-blur-sm inline-flex items-center gap-1.5 touch-manipulation select-none transition-colors"
           >
             <ChevronsDown className="w-4 h-4 text-[#60a5fa]" />
             <span>Bottom</span>
