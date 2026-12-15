@@ -10,7 +10,7 @@ import { MongoClient } from 'mongodb';
 import { WebSocket } from 'ws';
 
 import { parseHttpRange } from './fileActions.js';
-import { createTerminalServer } from './index.js';
+import { buildContentDispositionAttachment, createTerminalServer } from './index.js';
 import { stripAnsi } from './ptyManager.js';
 import { SandboxManager } from './sandboxManager.js';
 import { DEFAULT_MONGODB_URI } from './sessionStore.js';
@@ -3610,13 +3610,80 @@ async function runTests() {
         assert.equal(rBad.status, 416);
         assert.equal(rBad.headers.get('content-range'), `bytes */${mp3Bytes.length}`);
 
-        // 4. ?download=1 sets Content-Disposition: attachment with sanitized filename
+        // 4. ?download=1 sets Content-Disposition: attachment with sanitized filename (ASCII + RFC 5987 Unicode)
+        assert.equal(
+          buildContentDispositionAttachment('demo clip.mp4'),
+          'attachment; filename="demo clip.mp4"'
+        );
+        const macHeader = buildContentDispositionAttachment('Screen Recording\u202fAM.mp4');
+        assert.ok(macHeader.startsWith('attachment; filename="Screen Recording_AM.mp4"; filename*=UTF-8\'\''));
+        assert.ok(macHeader.includes('%E2%80%AF'));
+        assert.equal(/[^\x20-\x7e]/.test(macHeader), false);
+
         const dlRes = await fetch(
           `${baseUrl}/api/files/raw?path=${encodeURIComponent(mp4Path)}&download=1`
         );
         assert.equal(dlRes.status, 200);
         assert.equal(dlRes.headers.get('content-disposition'), 'attachment; filename="demo clip.mp4"');
         assert.deepEqual(Buffer.from(await dlRes.arrayBuffer()), mp4Bytes);
+
+        // macOS narrow no-break space (\u202f) filename must return 200 (never ERR_INVALID_CHAR 500)
+        const macMp4Path = path.join(mediaDir, 'Screen Recording\u202fAM.mp4');
+        fs.writeFileSync(macMp4Path, mp4Bytes);
+        const macDlRes = await fetch(
+          `${baseUrl}/api/files/raw?path=${encodeURIComponent(macMp4Path)}&download=1`
+        );
+        assert.equal(macDlRes.status, 200);
+        assert.equal(macDlRes.headers.get('content-type'), 'video/mp4');
+        assert.equal(
+          macDlRes.headers.get('content-disposition'),
+          'attachment; filename="Screen Recording_AM.mp4"; filename*=UTF-8\'\'Screen%20Recording%E2%80%AFAM.mp4'
+        );
+        assert.deepEqual(Buffer.from(await macDlRes.arrayBuffer()), mp4Bytes);
+
+        // Non-media files (.mkv, .txt) stream cleanly with ?download=1, while inline preview still returns 400
+        const mkvPath = path.join(mediaDir, 'archive.mkv');
+        const txtPath = path.join(mediaDir, 'notes.txt');
+        const mkvBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x01, 0x02, 0x03]);
+        const txtBytes = Buffer.from('hello download text\n', 'utf8');
+        fs.writeFileSync(mkvPath, mkvBytes);
+        fs.writeFileSync(txtPath, txtBytes);
+
+        const mkvInline = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(mkvPath)}`);
+        assert.equal(mkvInline.status, 400);
+        const txtInline = await fetch(`${baseUrl}/api/files/raw?path=${encodeURIComponent(txtPath)}`);
+        assert.equal(txtInline.status, 400);
+
+        const mkvDl = await fetch(
+          `${baseUrl}/api/files/raw?path=${encodeURIComponent(mkvPath)}&download=1`
+        );
+        assert.equal(mkvDl.status, 200);
+        assert.equal(mkvDl.headers.get('content-type'), 'application/octet-stream');
+        assert.equal(mkvDl.headers.get('content-disposition'), 'attachment; filename="archive.mkv"');
+        assert.equal(mkvDl.headers.get('x-content-type-options'), 'nosniff');
+        assert.deepEqual(Buffer.from(await mkvDl.arrayBuffer()), mkvBytes);
+
+        const txtDl = await fetch(
+          `${baseUrl}/api/files/raw?path=${encodeURIComponent(txtPath)}&download=1`
+        );
+        assert.equal(txtDl.status, 200);
+        assert.equal(txtDl.headers.get('content-type'), 'application/octet-stream');
+        assert.equal(txtDl.headers.get('content-disposition'), 'attachment; filename="notes.txt"');
+        assert.deepEqual(Buffer.from(await txtDl.arrayBuffer()), txtBytes);
+
+        // Early binary sniff in /api/files/read detects binary files without reading full 1 MiB
+        const bigBinPath = path.join(mediaDir, 'big-video.mp4');
+        const bigBin = Buffer.alloc(64 * 1024, 0x41);
+        bigBin[12] = 0x00;
+        fs.writeFileSync(bigBinPath, bigBin);
+        const readBinRes = await fetch(
+          `${baseUrl}/api/files/read?path=${encodeURIComponent(bigBinPath)}`
+        );
+        assert.equal(readBinRes.status, 200);
+        const readBinBody = await readBinRes.json();
+        assert.equal(readBinBody.isBinary, true);
+        assert.equal(readBinBody.content, '');
+        assert.equal(readBinBody.size, 64 * 1024);
 
         // 5. Member rootJail allows media inside workspace and blocks media outside with 403
         const jailDataDir = path.join(mediaDir, 'jail-data');
@@ -3692,8 +3759,10 @@ async function runTests() {
         const memberWs = noopSandbox.ensureUserWorkspaceDir('mediauser');
         const insideMp4 = path.join(memberWs, 'inside.mp4');
         const insideMp3 = path.join(memberWs, 'inside.mp3');
+        const insideMkv = path.join(memberWs, 'inside.mkv');
         fs.writeFileSync(insideMp4, mp4Bytes);
         fs.writeFileSync(insideMp3, mp3Bytes);
+        fs.writeFileSync(insideMkv, mkvBytes);
 
         const jailSrv = createTerminalServer({
           dataDir: jailDataDir,
@@ -3730,6 +3799,17 @@ async function runTests() {
           assert.equal(okInsideMp3.status, 200);
           assert.equal(okInsideMp3.headers.get('content-type'), 'audio/mpeg');
 
+          const okInsideMkvDl = await fetch(
+            `${jailBase}/api/files/raw?path=${encodeURIComponent(insideMkv)}&download=1`,
+            { headers: { Cookie: memberCookie } }
+          );
+          assert.equal(okInsideMkvDl.status, 200);
+          assert.equal(okInsideMkvDl.headers.get('content-type'), 'application/octet-stream');
+          assert.equal(
+            okInsideMkvDl.headers.get('content-disposition'),
+            'attachment; filename="inside.mkv"'
+          );
+
           // Blocked outside workspace (403)
           const blockedMp4 = await fetch(
             `${jailBase}/api/files/raw?path=${encodeURIComponent(mp4Path)}`,
@@ -3742,6 +3822,12 @@ async function runTests() {
             { headers: { Cookie: memberCookie } }
           );
           assert.equal(blockedMp3.status, 403);
+
+          const blockedMkvDl = await fetch(
+            `${jailBase}/api/files/raw?path=${encodeURIComponent(mkvPath)}&download=1`,
+            { headers: { Cookie: memberCookie } }
+          );
+          assert.equal(blockedMkvDl.status, 403);
         } finally {
           await jailSrv.close();
         }

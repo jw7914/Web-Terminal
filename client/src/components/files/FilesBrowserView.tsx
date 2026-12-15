@@ -143,6 +143,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
   const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
   const [mediaPlaybackRate, setMediaPlaybackRate] = useState<number>(1);
   const [mediaLoadError, setMediaLoadError] = useState(false);
+  const [mediaRetrySeq, setMediaRetrySeq] = useState(0);
 
   const lineRowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -189,6 +190,7 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
     setVideoDims(null);
     setMediaPlaybackRate(1);
     setMediaLoadError(false);
+    setMediaRetrySeq(0);
 
     const jumpedHere = Boolean(highlightLine && highlightLine.path === fileData.path);
     if (isBinaryPreviewable) {
@@ -917,6 +919,19 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                   </>
                 )}
 
+                {!isMediaFile && (isImagePreviewable || fileData.isBinary) && (
+                  <a
+                    href={api.getRawFileUrl(fileData.path, true)}
+                    download={fileData.name}
+                    data-testid="file-download-btn"
+                    title={`Download ${fileData.name}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[11.5px] font-semibold transition-colors shadow-sm"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Download</span>
+                  </a>
+                )}
+
                 {selectedFileDiffMeta && selectedFileRelPath && (
                   <button
                     type="button"
@@ -1016,18 +1031,32 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                         Download it to open in a local media player.
                       </p>
                     </div>
-                    <a
-                      href={api.getRawFileUrl(fileData.path, true)}
-                      download={fileData.name}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] text-white text-[12.5px] font-semibold transition-colors"
-                    >
-                      <Download className="w-4 h-4" />
-                      Download Video ({formatBytes(fileData.size)})
-                    </a>
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        data-testid="file-media-retry-btn"
+                        onClick={() => {
+                          setMediaLoadError(false);
+                          setMediaRetrySeq((s) => s + 1);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1b222e] hover:bg-[#262f3e] border border-[#2d3540] text-[#e2e8f0] text-[12.5px] font-medium transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-[#3b9eff]" />
+                        Retry
+                      </button>
+                      <a
+                        href={api.getRawFileUrl(fileData.path, true)}
+                        download={fileData.name}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] text-white text-[12.5px] font-semibold transition-colors"
+                      >
+                        <Download className="w-4 h-4" />
+                        Download Video ({formatBytes(fileData.size)})
+                      </a>
+                    </div>
                   </div>
                 ) : (
                   <video
-                    key={fileData.path}
+                    key={`${fileData.path}:${mediaRetrySeq}`}
                     ref={videoRef}
                     controls
                     playsInline
@@ -1085,18 +1114,32 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                         Your browser could not decode this audio stream. Download the file to play
                         it locally.
                       </p>
-                      <a
-                        href={api.getRawFileUrl(fileData.path, true)}
-                        download={fileData.name}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[12px] font-semibold transition-colors"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Download Audio
-                      </a>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          data-testid="file-media-retry-btn"
+                          onClick={() => {
+                            setMediaLoadError(false);
+                            setMediaRetrySeq((s) => s + 1);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1b222e] hover:bg-[#262f3e] border border-[#2d3540] text-[#e2e8f0] text-[12px] font-medium transition-colors"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 text-[#3b9eff]" />
+                          Retry
+                        </button>
+                        <a
+                          href={api.getRawFileUrl(fileData.path, true)}
+                          download={fileData.name}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0069ff] hover:bg-[#0080ff] text-white text-[12px] font-semibold transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download Audio
+                        </a>
+                      </div>
                     </div>
                   ) : (
                     <audio
-                      key={fileData.path}
+                      key={`${fileData.path}:${mediaRetrySeq}`}
                       ref={audioRef}
                       controls
                       preload="metadata"
@@ -1187,6 +1230,15 @@ export const FilesBrowserView: React.FC<FilesBrowserViewProps> = ({
                     be rendered as text.
                   </p>
                 </div>
+                <a
+                  href={api.getRawFileUrl(fileData.path, true)}
+                  download={fileData.name}
+                  data-testid="file-binary-download-btn"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] text-white text-[12.5px] font-semibold transition-colors shadow-sm"
+                >
+                  <Download className="w-4 h-4" />
+                  Download File ({formatBytes(fileData.size)})
+                </a>
               </div>
             ) : viewMode === 'edit' && canEdit ? (
               <InlineCodeEditor

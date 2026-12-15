@@ -68,6 +68,26 @@ function sanitizeDownloadFilename(name) {
   return cleaned || 'download';
 }
 
+function encodeRfc5987ValueChars(str) {
+  return encodeURIComponent(str).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+export function buildContentDispositionAttachment(filename) {
+  const utf8Safe = sanitizeDownloadFilename(filename);
+  if (!/[^\x20-\x7e]/.test(utf8Safe)) {
+    return `attachment; filename="${utf8Safe}"`;
+  }
+  const asciiFallback =
+    utf8Safe
+      .replace(/[^\x20-\x7e]+/g, '_')
+      .replace(/^\.+/, '')
+      .trim() || 'download';
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeRfc5987ValueChars(utf8Safe)}`;
+}
+
 export function createTerminalServer(options = {}) {
   const startedAt = Date.now();
   const dataDir = resolveDataDir(options.dataDir);
@@ -784,7 +804,11 @@ export function createTerminalServer(options = {}) {
     try {
       const rootJail = getRequestRootJail(req);
       const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
-      const info = await getRawPreviewStreamInfo(requestedPath, { rootJail });
+      const wantDownload = req.query.download === '1' || req.query.download === 'true';
+      const info = await getRawPreviewStreamInfo(requestedPath, {
+        rootJail,
+        allowAnyFile: wantDownload,
+      });
 
       res.setHeader('Content-Type', info.mimeType);
       res.setHeader('Accept-Ranges', 'bytes');
@@ -794,13 +818,14 @@ export function createTerminalServer(options = {}) {
         res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       }
 
-      const wantDownload = req.query.download === '1' || req.query.download === 'true';
       if (wantDownload) {
-        const safeName = sanitizeDownloadFilename(info.name || path.basename(info.path));
-        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+        res.setHeader(
+          'Content-Disposition',
+          buildContentDispositionAttachment(info.name || path.basename(info.path))
+        );
       }
 
-      if (info.kind === 'video' || info.kind === 'audio') {
+      if (info.kind === 'video' || info.kind === 'audio' || wantDownload) {
         const range = parseHttpRange(req.headers.range, info.size);
         if (range && !range.ok) {
           res.setHeader('Content-Range', `bytes */${info.size}`);

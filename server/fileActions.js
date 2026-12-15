@@ -595,13 +595,20 @@ export function parseHttpRange(rangeHeader, fileSize) {
 
 export async function getRawPreviewStreamInfo(
   requestedPath,
-  { rootJail = null, maxImageBytes = DEFAULT_RAW_PREVIEW_MAX_BYTES } = {}
+  { rootJail = null, maxImageBytes = DEFAULT_RAW_PREVIEW_MAX_BYTES, allowAnyFile = false } = {}
 ) {
   const resolved = await resolveJailedPath(requestedPath, rootJail, { defaultToHome: false });
   const ext = path.extname(resolved).toLowerCase();
-  const descriptor = resolveRawMediaDescriptor(ext);
+  let descriptor = resolveRawMediaDescriptor(ext);
   if (!descriptor) {
-    throw createHttpError(400, `Unsupported preview file extension: ${ext || '(none)'}`);
+    if (!allowAnyFile) {
+      throw createHttpError(400, `Unsupported preview file extension: ${ext || '(none)'}`);
+    }
+    descriptor = {
+      kind: 'download',
+      mimeType: 'application/octet-stream',
+      isSvg: false,
+    };
   }
 
   let st;
@@ -617,7 +624,7 @@ export async function getRawPreviewStreamInfo(
     throw createHttpError(400, `Path is not a regular file: ${resolved}`);
   }
 
-  if (descriptor.kind === 'image') {
+  if (descriptor.kind === 'image' && !allowAnyFile) {
     const effectiveMax = Math.max(
       1,
       Math.min(

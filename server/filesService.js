@@ -426,35 +426,60 @@ export async function readFileContent(
     let fh;
     try {
       fh = await fs.open(resolved, 'r');
-      const target = Buffer.allocUnsafe(bytesToRead);
-      let totalRead = 0;
-      while (totalRead < bytesToRead) {
-        const { bytesRead } = await fh.read(target, totalRead, bytesToRead - totalRead, totalRead);
+      const sniffLen = Math.min(bytesToRead, BINARY_SNIFF_BYTES);
+      const sniffTarget = Buffer.allocUnsafe(sniffLen);
+      let sniffRead = 0;
+      while (sniffRead < sniffLen) {
+        const { bytesRead } = await fh.read(
+          sniffTarget,
+          sniffRead,
+          sniffLen - sniffRead,
+          sniffRead
+        );
         if (bytesRead === 0) break;
-        totalRead += bytesRead;
+        sniffRead += bytesRead;
       }
-      buf = totalRead === bytesToRead ? target : target.subarray(0, totalRead);
+      const sniffBuf = sniffRead === sniffLen ? sniffTarget : sniffTarget.subarray(0, sniffRead);
+
+      if (isBinaryBuffer(sniffBuf)) {
+        return {
+          path: resolved,
+          name,
+          size,
+          mtime,
+          mtimeMs,
+          ext,
+          language,
+          isBinary: true,
+          truncated: false,
+          lineCount: 0,
+          content: '',
+        };
+      }
+
+      if (bytesToRead <= sniffRead || sniffRead < sniffLen) {
+        buf = sniffBuf;
+      } else {
+        const target = Buffer.allocUnsafe(bytesToRead);
+        sniffBuf.copy(target, 0);
+        let totalRead = sniffRead;
+        while (totalRead < bytesToRead) {
+          const { bytesRead } = await fh.read(
+            target,
+            totalRead,
+            bytesToRead - totalRead,
+            totalRead
+          );
+          if (bytesRead === 0) break;
+          totalRead += bytesRead;
+        }
+        buf = totalRead === bytesToRead ? target : target.subarray(0, totalRead);
+      }
     } catch (err) {
       throw mapFsError(err, `File not found: ${resolved}`);
     } finally {
       if (fh) await fh.close().catch(() => {});
     }
-  }
-
-  if (isBinaryBuffer(buf)) {
-    return {
-      path: resolved,
-      name,
-      size,
-      mtime,
-      mtimeMs,
-      ext,
-      language,
-      isBinary: true,
-      truncated: false,
-      lineCount: 0,
-      content: '',
-    };
   }
 
   const truncated = size > effectiveMax;
