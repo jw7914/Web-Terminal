@@ -25,6 +25,7 @@ import {
   GitCompareArrows,
   PanelRight,
   ChevronsDown,
+  Keyboard,
 } from 'lucide-react';
 import type { PaneStatus, SessionInfo, WorkspaceView } from '../types';
 import type { PanePreset } from '../utils/paneTree';
@@ -60,6 +61,8 @@ interface ConsoleToolbarProps {
   onSendControlKey: (sequence: string) => void;
   onClearTerminal: () => void;
   onScrollToBottom?: () => void;
+  mobileKeybarOpen?: boolean;
+  onToggleMobileKeybar?: () => void;
   onCopySelection: () => Promise<boolean>;
   onPasteClipboard: () => void;
   onToggleFullscreen: () => void;
@@ -106,6 +109,8 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
   onSendControlKey,
   onClearTerminal,
   onScrollToBottom,
+  mobileKeybarOpen = false,
+  onToggleMobileKeybar,
   onCopySelection,
   onPasteClipboard,
   onToggleFullscreen,
@@ -667,6 +672,32 @@ export const ConsoleToolbar: React.FC<ConsoleToolbarProps> = ({
                     </span>
                     <kbd className="text-[10px] font-mono text-[#64748b]">Ctrl+⇧C</kbd>
                   </button>
+
+                  {onToggleMobileKeybar && (
+                    <button
+                      type="button"
+                      data-testid="tools-mobile-keybar-toggle"
+                      onClick={() => {
+                        onToggleMobileKeybar();
+                        setToolsMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center justify-between text-left text-[12px] hover:bg-[#262d38] text-[#e2e8f0] transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Keyboard className="w-3.5 h-3.5 text-[#3b9eff]" />
+                        Touch Keybar (Arrows &amp; agy)
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                          mobileKeybarOpen
+                            ? 'bg-[#0069ff]/25 text-[#93c5fd]'
+                            : 'bg-[#151a21] text-[#64748b]'
+                        }`}
+                      >
+                        {mobileKeybarOpen ? 'On' : 'Off'}
+                      </span>
+                    </button>
+                  )}
 
                   {onScrollToBottom && (
                     <button

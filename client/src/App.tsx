@@ -17,6 +17,7 @@ import { Sidebar } from './components/Sidebar';
 import { ConsoleToolbar } from './components/ConsoleToolbar';
 import { TerminalPane, type TerminalPaneHandle } from './components/TerminalPane';
 import { TerminalSplitTree } from './components/TerminalSplitTree';
+import { MobileKeybar } from './components/MobileKeybar';
 import {
   MAX_PANES,
   applyPresetLayout,
@@ -60,6 +61,18 @@ const STORAGE_SIDEBAR_KEY = 'termocean_sidebar_open';
 const STORAGE_SESSION_ORDER_KEY = 'web_terminal_session_order';
 const STORAGE_EXPLORER_SPLIT_RATIO_KEY = 'termocean_explorer_split_ratio';
 const STORAGE_PANE_TREE_KEY = 'termocean_pane_tree';
+const STORAGE_MOBILE_KEYBAR_KEY = 'termocean_mobile_keybar';
+
+function loadSavedMobileKeybarOpen(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_MOBILE_KEYBAR_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return typeof window !== 'undefined' ? window.innerWidth < 768 : false;
+}
 
 function getPaneTreeStorageKey(userId?: string | null): string {
   return userId ? `${STORAGE_PANE_TREE_KEY}_${userId}` : STORAGE_PANE_TREE_KEY;
@@ -222,6 +235,7 @@ export const App: React.FC = () => {
 
   // Layout & pane state (restored from URL query params when present)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSavedSidebarOpen);
+  const [mobileKeybarOpen, setMobileKeybarOpen] = useState<boolean>(loadSavedMobileKeybarOpen);
   const [activeView, setActiveView] = useState<WorkspaceView>(() => {
     if (initialUrl.view) return initialUrl.view;
     if (initialUrl.split) return 'files';
@@ -666,6 +680,18 @@ export const App: React.FC = () => {
     handleSetSidebarOpen((v) => !v);
   }, [handleSetSidebarOpen]);
 
+  const handleToggleMobileKeybar = useCallback(() => {
+    setMobileKeybarOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_MOBILE_KEYBAR_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
   // Global keyboard shortcut: Alt+B or Ctrl+Shift+B toggles sidebar (never hijacks Ctrl+B for tmux)
   useEffect(() => {
     if (!isAuthorized) return;
@@ -796,6 +822,7 @@ export const App: React.FC = () => {
     showTerminal,
     explorerSplit,
     isWideViewport,
+    mobileKeybarOpen,
     fitTerminalsNow,
   ]);
 
@@ -1731,6 +1758,8 @@ export const App: React.FC = () => {
             onSendControlKey={(seq) => getActivePaneHandle()?.sendInput(seq)}
             onClearTerminal={() => getActivePaneHandle()?.clearTerminal()}
             onScrollToBottom={() => getActivePaneHandle()?.scrollToBottom()}
+            mobileKeybarOpen={mobileKeybarOpen}
+            onToggleMobileKeybar={handleToggleMobileKeybar}
             onCopySelection={async () =>
               (await getActivePaneHandle()?.copySelection()) ?? false
             }
@@ -1815,60 +1844,69 @@ export const App: React.FC = () => {
                   </button>
                 </div>
               ) : (
-                <TerminalSplitTree
-                  root={paneTree}
-                  focusedPaneId={focusedLeaf?.paneId ?? null}
-                  zoomedPaneId={zoomedPaneId}
-                  draggingSessionId={draggingSessionId}
-                  sessionNamesById={sessionNamesById}
-                  onUpdateRatio={handleUpdatePaneSplitRatio}
-                  onDropOnPane={handleDropOnPane}
-                  onLayoutResize={fitTerminalsNow}
-                  renderLeaf={({
-                    paneId,
-                    sessionId,
-                    paneIndex,
-                    totalPanes,
-                    isFocused,
-                    isZoomed,
-                  }) => {
-                    const sess = sessionsById.get(sessionId);
-                    if (!sess) return null;
-                    const showHeader = totalPanes > 1;
-                    return (
-                      <TerminalPane
-                        key={sess.id}
-                        ref={(handle) => {
-                          if (handle) {
-                            paneHandlesRef.current.set(paneId, handle);
-                          } else {
-                            paneHandlesRef.current.delete(paneId);
-                          }
-                        }}
-                        sessionId={sess.id}
-                        sessionName={sess.name}
-                        themeId={themeId}
-                        fontSize={fontSize}
-                        isFocused={isFocused}
-                        showPaneHeader={showHeader}
-                        paneLabel={`#${paneIndex + 1}`}
-                        isZoomed={isZoomed}
-                        canSplitMore={canSplitMore}
-                        onFocusPane={() => setFocusedPaneId(paneId)}
-                        onStatusChange={handlePaneStatusChange}
-                        onSessionUpdate={handleSessionUpdate}
-                        onSessionExit={handleSessionExit}
-                        onUnauthorized={handleUnauthorized}
-                        onSplitRight={() => void handleSplitPane(paneId, 'horizontal')}
-                        onSplitDown={() => void handleSplitPane(paneId, 'vertical')}
-                        onToggleZoom={() => handleToggleZoomPane(paneId)}
-                        onDragSessionStart={handleDragSessionStart}
-                        onDragSessionEnd={handleDragSessionEnd}
-                        onClosePane={showHeader ? () => handleClosePane(paneId) : undefined}
-                      />
-                    );
-                  }}
-                />
+                <div className="relative flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden">
+                  <div className="relative flex-1 flex min-h-0 min-w-0 overflow-hidden">
+                    <TerminalSplitTree
+                      root={paneTree}
+                      focusedPaneId={focusedLeaf?.paneId ?? null}
+                      zoomedPaneId={zoomedPaneId}
+                      draggingSessionId={draggingSessionId}
+                      sessionNamesById={sessionNamesById}
+                      onUpdateRatio={handleUpdatePaneSplitRatio}
+                      onDropOnPane={handleDropOnPane}
+                      onLayoutResize={fitTerminalsNow}
+                      renderLeaf={({
+                        paneId,
+                        sessionId,
+                        paneIndex,
+                        totalPanes,
+                        isFocused,
+                        isZoomed,
+                      }) => {
+                        const sess = sessionsById.get(sessionId);
+                        if (!sess) return null;
+                        const showHeader = totalPanes > 1;
+                        return (
+                          <TerminalPane
+                            key={sess.id}
+                            ref={(handle) => {
+                              if (handle) {
+                                paneHandlesRef.current.set(paneId, handle);
+                              } else {
+                                paneHandlesRef.current.delete(paneId);
+                              }
+                            }}
+                            sessionId={sess.id}
+                            sessionName={sess.name}
+                            themeId={themeId}
+                            fontSize={fontSize}
+                            isFocused={isFocused}
+                            showPaneHeader={showHeader}
+                            paneLabel={`#${paneIndex + 1}`}
+                            isZoomed={isZoomed}
+                            canSplitMore={canSplitMore}
+                            onFocusPane={() => setFocusedPaneId(paneId)}
+                            onStatusChange={handlePaneStatusChange}
+                            onSessionUpdate={handleSessionUpdate}
+                            onSessionExit={handleSessionExit}
+                            onUnauthorized={handleUnauthorized}
+                            onSplitRight={() => void handleSplitPane(paneId, 'horizontal')}
+                            onSplitDown={() => void handleSplitPane(paneId, 'vertical')}
+                            onToggleZoom={() => handleToggleZoomPane(paneId)}
+                            onDragSessionStart={handleDragSessionStart}
+                            onDragSessionEnd={handleDragSessionEnd}
+                            onClosePane={showHeader ? () => handleClosePane(paneId) : undefined}
+                          />
+                        );
+                      }}
+                    />
+                  </div>
+                  <MobileKeybar
+                    open={mobileKeybarOpen}
+                    onSendInput={(seq) => getActivePaneHandle()?.sendInput(seq)}
+                    onToggleOpen={handleToggleMobileKeybar}
+                  />
+                </div>
               )}
             </div>
 
