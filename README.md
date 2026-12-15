@@ -12,7 +12,7 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 - **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, syntax-highlighted inline code editing with pre-save format verification, syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS), pre-save diff preview, and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, **native HTML5 audio & video media playback** (HTTP `206 Partial Content` Range streaming, `0.5×–2×` playback speed, one-click download), and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
 - **Resizable Terminal + Files/Diffs Split Pane** — Keep a live interactive shell on the left and the Files or Diffs explorer on the right with a draggable divider (`25%–75%`) and instant one-click expand/close.
 - **URL-Stateful Navigation** — Keeps your active workspace state (`?view`, `?split`, `?session`, `?path`, `?file`, `?ref`, `?diff`) synced to the browser URL via `history.replaceState` with `popstate` support so page reloads and bookmarked/shared links restore your exact view, file, or diff while preserving auth/invite parameters.
-- **Mobile-Friendly Controls** — Compact responsive top bar, touch-friendly **More (`⋯`)** tools menu with a tappable 3×2 Control Keys pad (`^C`, `^D`, `^Z`, `^L`, `Esc`, `Tab`), and a floating **Bottom** jump-to-bottom button whenever you scroll up in terminal history.
+- **Mobile Experience & Docked Touch Keybar** — Compact responsive top bar, a docked two-row **Touch Keybar** (enabled by default on mobile `< 768px`, collapsible to a subtle `Keys` pill, and toggleable on any device from the **More (`⋯`)** menu) featuring focus-preserving `Esc`, `Tab`, `⇧Tab`, `^C`, press-and-hold auto-repeat **Arrow keys (`←`/`↓`/`↑`/`→`)**, `↵ LF` newline, and an **`agy`** quick strip (`Alt+S`, `^O`, `^R`, `^L`, `^D`, `^Z`, `/swarm`, `/plan`, `/compact`, `/model`, `/artifact`), plus a floating **Bottom** jump-to-bottom pill whenever you scroll up.
 - **MongoDB Session Persistence** — Persists terminal sessions (names, working directories, scrollback history, tab order, and exited status) to MongoDB so sessions automatically restore across server restarts, with graceful in-memory fallback when MongoDB is unavailable.
 - **128 KB Scrollback Persistence** — Server-side ring buffer replays up to 128 KB of recent terminal output across browser reloads, reconnects, and server restarts.
 - **Terminal Themes & Font Sizing** — Customize color themes and adjust font size directly in the UI.
@@ -115,11 +115,15 @@ When a `member` user signs in, their sidebar displays a focused **Sandboxed Cont
 
 ![Sandboxed member view showing isolated container sidebar and workspace terminal](./docs/screenshots/sandboxed-member-view.png)
 
-### 14. Mobile Experience & Quick Control Keys
+### 14. Mobile Experience & Docked Touch Keybar
 
-On phones and narrow viewports, the decluttered top bar keeps session switching and workspace tabs compact while tucking terminal tools into the **More (`⋯`)** dropdown—complete with Search, Paste, Copy, Jump to Bottom, Clear, and a tappable 3×2 **Control Keys** pad (`^C`, `^D`, `^Z`, `^L`, `Esc`, `Tab`). Scrolling up through output reveals a floating **Bottom** pill to snap straight back to the live prompt.
+On phones and narrow viewports, the decluttered top bar keeps session switching and workspace tabs compact while a docked two-row **Touch Keybar** sits directly below the terminal without stealing virtual keyboard focus:
 
-<img src="./docs/screenshots/mobile-view.png" alt="Mobile terminal view with More tools menu, Control Keys, and floating Bottom button" width="390" />
+- **Row 1 (Core TUI & Arrows)** — `Esc`, `Tab`, `⇧Tab` (Shift+Tab for `agy` mode cycling), `^C`, press-and-hold auto-repeat **Arrow keys** (`←`, `↓`, `↑`, `→`), and `↵ LF` (insert newline without submitting).
+- **Row 2 (`agy` Quick Strip)** — `Alt+S` (Swarm Board), `^O`, `^R`, `^L`, `^D`, `^Z`, plus one-tap slash-command inserts (`/swarm`, `/plan`, `/compact`, `/model`, `/artifact`) and a collapse chevron (collapses to a subtle bottom-left `Keys` pill; toggleable on any device via **More (`⋯`) → Touch Keybar**).
+- **Jump to Bottom & Quick Tools** — Scrolling up through terminal output reveals a floating **Bottom** pill cleanly above the keybar, and the **More (`⋯`)** menu provides Search, Paste, Copy, Clear, and Control Keys.
+
+<img src="./docs/screenshots/mobile-view.png" alt="Mobile terminal view with docked Arrows and agy Touch Keybar and floating Bottom pill" width="390" />
 
 ### URL-Stateful Navigation
 
