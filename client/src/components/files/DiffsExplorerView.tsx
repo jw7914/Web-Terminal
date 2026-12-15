@@ -68,6 +68,8 @@ interface DiffsExplorerViewProps {
   onRetryFileDiff: () => void;
   onOpenFullFile: (absPath: string) => void;
   onSwitchToFiles: () => void;
+  diffViewMode?: DiffViewMode;
+  onChangeDiffViewMode?: (mode: DiffViewMode) => void;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -101,8 +103,18 @@ export const DiffsExplorerView: React.FC<DiffsExplorerViewProps> = ({
   onRetryFileDiff,
   onOpenFullFile,
   onSwitchToFiles,
+  diffViewMode,
+  onChangeDiffViewMode,
 }) => {
-  const [viewMode, setViewMode] = useState<DiffViewMode>('unified');
+  const [internalViewMode, setInternalViewMode] = useState<DiffViewMode>(diffViewMode ?? 'unified');
+  const viewMode: DiffViewMode = diffViewMode ?? internalViewMode;
+  const setViewMode = useCallback(
+    (nextMode: DiffViewMode) => {
+      setInternalViewMode(nextMode);
+      onChangeDiffViewMode?.(nextMode);
+    },
+    [onChangeDiffViewMode]
+  );
   const [filterQuery, setFilterQuery] = useState('');
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [copiedDiff, setCopiedDiff] = useState(false);

@@ -46,6 +46,13 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { PasteModal } from './components/PasteModal';
 import { AuthGate } from './components/AuthGate';
 import { AccessModal } from './components/AccessModal';
+import {
+  clearUrlState,
+  readUrlState,
+  syncUrlState,
+  type ExplorerUrlState,
+  type WorkspaceUrlState,
+} from './utils/urlState';
 
 const STORAGE_THEME_KEY = 'termocean_theme';
 const STORAGE_FONT_KEY = 'termocean_font_size';
@@ -193,6 +200,12 @@ function loadSavedFontSize(): number {
 }
 
 export const App: React.FC = () => {
+  // Capture initial stateful URL parameters once on mount before auth/bootstrap runs
+  const initialUrlStateRef = useRef<Partial<WorkspaceUrlState>>(
+    typeof window !== 'undefined' ? readUrlState(window.location.search) : {}
+  );
+  const initialUrl = initialUrlStateRef.current;
+
   // Authentication state
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -207,10 +220,14 @@ export const App: React.FC = () => {
   const [initialLoading, setInitialLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
-  // Layout & pane state
+  // Layout & pane state (restored from URL query params when present)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadSavedSidebarOpen);
-  const [activeView, setActiveView] = useState<WorkspaceView>('terminal');
-  const [explorerSplit, setExplorerSplit] = useState(false);
+  const [activeView, setActiveView] = useState<WorkspaceView>(() => {
+    if (initialUrl.view) return initialUrl.view;
+    if (initialUrl.split) return 'files';
+    return 'terminal';
+  });
+  const [explorerSplit, setExplorerSplit] = useState<boolean>(() => Boolean(initialUrl.split));
   const [explorerSplitRatio, setExplorerSplitRatio] = useState<number>(
     loadSavedExplorerSplitRatio
   );
@@ -218,8 +235,18 @@ export const App: React.FC = () => {
   const [isWideViewport, setIsWideViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
-  const [explorerMounted, setExplorerMounted] = useState(false);
-  const [lastExplorerTab, setLastExplorerTab] = useState<'files' | 'diffs'>('files');
+  const [explorerMounted, setExplorerMounted] = useState<boolean>(() =>
+    Boolean(initialUrl.split || (initialUrl.view && initialUrl.view !== 'terminal'))
+  );
+  const [lastExplorerTab, setLastExplorerTab] = useState<'files' | 'diffs'>(() =>
+    initialUrl.view === 'diffs' ? 'diffs' : 'files'
+  );
+  const [explorerUrlState, setExplorerUrlState] = useState<ExplorerUrlState>(() => ({
+    path: initialUrl.path ?? null,
+    file: initialUrl.file ?? null,
+    ref: initialUrl.ref ?? null,
+    diffMode: initialUrl.diffMode === 'split' ? 'split' : 'unified',
+  }));
   const [paneTree, setPaneTree] = useState<PaneNode | null>(null);
   const [focusedPaneId, setFocusedPaneId] = useState<string | null>(null);
   const [zoomedPaneId, setZoomedPaneId] = useState<string | null>(null);
@@ -363,6 +390,7 @@ export const App: React.FC = () => {
 
   const resetTerminalState = useCallback(() => {
     bootstrappedRef.current = false;
+    initialUrlStateRef.current = {};
     setInitialLoading(true);
     setBannerError(null);
     setSystem(null);
@@ -375,6 +403,7 @@ export const App: React.FC = () => {
     setActiveView('terminal');
     setExplorerSplit(false);
     setExplorerMounted(false);
+    setExplorerUrlState({ path: null, file: null, ref: null, diffMode: 'unified' });
     setDraggingSessionId(null);
     setPaneStatuses({});
     setNewModalOpen(false);
@@ -406,6 +435,7 @@ export const App: React.FC = () => {
     } catch {
       // Proceed to local sign-out state even if session already expired
     }
+    clearUrlState();
     resetTerminalState();
     setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
     await refreshAuthStatus(false);
@@ -499,14 +529,40 @@ export const App: React.FC = () => {
 
         if (initialSessions && initialSessions.length > 0) {
           const validIds = initialSessions.map((s) => s.id);
+          const requestedSessionId = initialUrlStateRef.current.session ?? null;
+          const hasRequestedSession = Boolean(
+            requestedSessionId && validIds.includes(requestedSessionId)
+          );
           const restored = reconcilePaneTree(loadSavedPaneTree(currentUserId), validIds);
           if (restored) {
-            const firstLeaf = listLeaves(restored)[0];
-            setPaneTree(restored);
-            setFocusedPaneId(firstLeaf?.paneId ?? null);
+            if (hasRequestedSession && requestedSessionId) {
+              const existingLeaf = findLeafBySession(restored, requestedSessionId);
+              if (existingLeaf) {
+                setPaneTree(restored);
+                setFocusedPaneId(existingLeaf.paneId);
+              } else {
+                const firstLeaf = listLeaves(restored)[0];
+                if (firstLeaf) {
+                  setPaneTree(replaceLeafSession(restored, firstLeaf.paneId, requestedSessionId));
+                  setFocusedPaneId(firstLeaf.paneId);
+                } else {
+                  const leaf = createLeaf(requestedSessionId);
+                  setPaneTree(leaf);
+                  setFocusedPaneId(leaf.paneId);
+                }
+              }
+            } else {
+              const firstLeaf = listLeaves(restored)[0];
+              setPaneTree(restored);
+              setFocusedPaneId(firstLeaf?.paneId ?? null);
+            }
           } else {
             const preferred =
-              initialSessions.find((s) => s.status === 'running') ?? initialSessions[0];
+              (hasRequestedSession
+                ? initialSessions.find((s) => s.id === requestedSessionId)
+                : null) ??
+              initialSessions.find((s) => s.status === 'running') ??
+              initialSessions[0];
             const leaf = createLeaf(preferred.id);
             setPaneTree(leaf);
             setFocusedPaneId(leaf.paneId);
@@ -642,6 +698,78 @@ export const App: React.FC = () => {
   const showExplorer = explorerSplit || activeView !== 'terminal';
   const activeExplorerTab: 'files' | 'diffs' =
     activeView === 'files' || activeView === 'diffs' ? activeView : lastExplorerTab;
+
+  const handleExplorerUrlStateChange = useCallback((next: ExplorerUrlState) => {
+    setExplorerUrlState((prev) => {
+      if (
+        prev.path === next.path &&
+        prev.file === next.file &&
+        prev.ref === next.ref &&
+        prev.diffMode === next.diffMode
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  // Sync workspace view/session when browser Back/Forward fires popstate
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const onPopState = () => {
+      const parsed = readUrlState(window.location.search);
+      const nextSplit = Boolean(parsed.split);
+      const nextView: WorkspaceView = parsed.view ?? (nextSplit ? 'files' : 'terminal');
+      setExplorerSplit(nextSplit);
+      if (nextView === 'files' || nextView === 'diffs') {
+        setExplorerMounted(true);
+        setLastExplorerTab(nextView);
+      } else if (nextSplit) {
+        setExplorerMounted(true);
+      }
+      setActiveView(nextView);
+      if (parsed.session && sessionsRef.current.some((s) => s.id === parsed.session)) {
+        const currentTree = paneTreeRef.current;
+        if (currentTree) {
+          const existing = findLeafBySession(currentTree, parsed.session);
+          if (existing) {
+            setFocusedPaneId(existing.paneId);
+          } else {
+            const targetId = focusedPaneIdRef.current ?? listLeaves(currentTree)[0]?.paneId;
+            if (targetId) {
+              setPaneTree(replaceLeafSession(currentTree, targetId, parsed.session));
+              setFocusedPaneId(targetId);
+            }
+          }
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isAuthorized]);
+
+  // Keep browser URL query parameters synced with active workspace state (post-auth/bootstrap only)
+  useEffect(() => {
+    if (!isAuthorized || initialLoading) return;
+    const effectiveView: WorkspaceView = explorerSplit ? activeExplorerTab : activeView;
+    syncUrlState({
+      view: effectiveView,
+      split: explorerSplit,
+      session: activeSessionId,
+      path: explorerUrlState.path,
+      file: explorerUrlState.file,
+      ref: explorerUrlState.ref,
+      diffMode: explorerUrlState.diffMode,
+    });
+  }, [
+    isAuthorized,
+    initialLoading,
+    activeView,
+    explorerSplit,
+    activeExplorerTab,
+    activeSessionId,
+    explorerUrlState,
+  ]);
 
   const fitTerminalsNow = useCallback(() => {
     for (const handle of paneHandlesRef.current.values()) {
@@ -1789,8 +1917,10 @@ export const App: React.FC = () => {
                 isSplitMode={explorerSplit}
                 activeSessionCwd={activeSessionCwd}
                 activeSessionName={activeSessionObj?.name}
-                workspaceRoot={isMember ? workspaceRoot || activeSessionCwd || '/workspace' : null}
+                workspaceRoot={isMember ? workspaceRoot : null}
                 isMemberSandbox={isMember}
+                initialUrlState={initialUrlStateRef.current}
+                onUrlStateChange={handleExplorerUrlStateChange}
                 onChangeView={handleChangeView}
                 onToggleSplitMode={handleToggleExplorerSplit}
                 onExpandExplorer={handleExpandExplorer}

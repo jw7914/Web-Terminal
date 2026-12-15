@@ -24,6 +24,7 @@ import type {
 import { FilesBrowserView } from './files/FilesBrowserView';
 import { DiffsExplorerView } from './files/DiffsExplorerView';
 import { buildBreadcrumbs } from './files/fileUiHelpers';
+import type { DiffModeParam, ExplorerUrlState } from '../utils/urlState';
 
 interface FilesDiffsPanelProps {
   activeView: Exclude<WorkspaceView, 'terminal'>;
@@ -33,6 +34,8 @@ interface FilesDiffsPanelProps {
   activeSessionName?: string;
   workspaceRoot?: string | null;
   isMemberSandbox?: boolean;
+  initialUrlState?: Partial<ExplorerUrlState>;
+  onUrlStateChange?: (state: ExplorerUrlState) => void;
   onChangeView: (view: WorkspaceView) => void;
   onToggleSplitMode: () => void;
   onExpandExplorer: () => void;
@@ -47,6 +50,8 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   activeSessionName,
   workspaceRoot = null,
   isMemberSandbox = false,
+  initialUrlState,
+  onUrlStateChange,
   onChangeView,
   onToggleSplitMode,
   onExpandExplorer,
@@ -70,7 +75,11 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
     [normalizedWorkspaceRoot]
   );
 
-  const initialPath = activeSessionCwd || normalizedWorkspaceRoot || '';
+  const initialUrlPath =
+    initialUrlState?.path && isWithinWorkspaceRoot(initialUrlState.path)
+      ? initialUrlState.path
+      : null;
+  const initialPath = initialUrlPath || activeSessionCwd || normalizedWorkspaceRoot || '';
 
   // Navigation path state
   const [currentPath, setCurrentPath] = useState<string>(initialPath);
@@ -89,7 +98,10 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   const [fileError, setFileError] = useState<string | null>(null);
 
   // Diffs & VCS state
-  const [selectedRef, setSelectedRef] = useState<string>('');
+  const [selectedRef, setSelectedRef] = useState<string>(initialUrlState?.ref || '');
+  const [diffMode, setDiffMode] = useState<DiffModeParam>(
+    initialUrlState?.diffMode === 'split' ? 'split' : 'unified'
+  );
   const [diffScope, setDiffScope] = useState<DiffScope>('all');
   const [diffSummary, setDiffSummary] = useState<DiffSummaryResponse | null>(null);
   const [diffSummaryLoading, setDiffSummaryLoading] = useState<boolean>(false);
@@ -106,8 +118,11 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   const [fileDiffLoading, setFileDiffLoading] = useState<boolean>(false);
   const [fileDiffError, setFileDiffError] = useState<string | null>(null);
 
-  // Pending file to select after switching to diffs from files view
-  const pendingDiffFileRef = useRef<string | null>(null);
+  // Pending file to select after switching to diffs from files view (or restoring from URL)
+  const pendingDiffFileRef = useRef<string | null>(
+    activeView === 'diffs' && initialUrlState?.file ? initialUrlState.file : null
+  );
+  const restoredInitialFileRef = useRef<boolean>(false);
 
   // Request sequence counters to avoid stale responses overwriting fresh ones
   const dirReqSeqRef = useRef(0);
@@ -258,6 +273,30 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
   useEffect(() => {
     void fetchDirectory(currentPath, showHidden);
   }, [currentPath, showHidden, fetchDirectory]);
+
+  // Restore open file from URL once on initial mount when starting in Files view
+  useEffect(() => {
+    if (restoredInitialFileRef.current) return;
+    restoredInitialFileRef.current = true;
+    const urlFile = initialUrlState?.file;
+    if (activeView === 'files' && urlFile && isWithinWorkspaceRoot(urlFile)) {
+      void fetchFileContent(urlFile);
+    }
+  }, [activeView, initialUrlState?.file, isWithinWorkspaceRoot, fetchFileContent]);
+
+  // Report live Explorer state upstream for URL synchronization
+  const activeUrlFile =
+    activeView === 'diffs'
+      ? selectedDiffFile ?? pendingDiffFileRef.current
+      : selectedFilePath;
+  useEffect(() => {
+    onUrlStateChange?.({
+      path: currentPath || null,
+      file: activeUrlFile || null,
+      ref: selectedRef || null,
+      diffMode,
+    });
+  }, [currentPath, activeUrlFile, selectedRef, diffMode, onUrlStateChange]);
 
   // Load diff summary & branches whenever currentPath or selectedRef changes
   useEffect(() => {
@@ -673,6 +712,8 @@ export const FilesDiffsPanel: React.FC<FilesDiffsPanelProps> = ({
           }}
           onOpenFullFile={handleOpenFullFile}
           onSwitchToFiles={() => onChangeView('files')}
+          diffViewMode={diffMode}
+          onChangeDiffViewMode={setDiffMode}
         />
       )}
     </div>
