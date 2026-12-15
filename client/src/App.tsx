@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { startRegistration } from '@simplewebauthn/browser';
 import { Terminal, Plus, AlertCircle, X, RefreshCw } from 'lucide-react';
 import { ApiError, api, setUnauthorizedHandler } from './api';
 import type {
@@ -1846,6 +1847,15 @@ export const App: React.FC = () => {
         <PasskeysModal
           open={passkeysModalOpen}
           authStatus={authStatus}
+          isAdmin={isAdmin}
+          onOpenUsersModal={
+            isAdmin
+              ? () => {
+                  setPasskeysModalOpen(false);
+                  setUsersModalOpen(true);
+                }
+              : undefined
+          }
           onClose={() => setPasskeysModalOpen(false)}
           onPasskeysChanged={async () => {
             await refreshAuthStatus(false);
@@ -1857,6 +1867,8 @@ export const App: React.FC = () => {
         <UsersModal
           open={usersModalOpen}
           currentUserId={currentUserId}
+          currentPasskeyId={authStatus.currentPasskeyId}
+          isSecureOrigin={authStatus.isSecureOrigin}
           onClose={() => setUsersModalOpen(false)}
           onLoad={() => api.getAdminUsers()}
           onCreateInvite={(input) => api.createUserInvite(input)}
@@ -1871,6 +1883,19 @@ export const App: React.FC = () => {
           }}
           onRestartSandbox={async (userId) => {
             await api.restartUserSandbox(userId);
+          }}
+          onRegisterNewUserPasskey={async ({ username, displayName, role, passkeyName }) => {
+            const { options, challengeId } = await api.getRegisterOptions({
+              name: passkeyName,
+              newUser: { username, displayName, role },
+            });
+            const response = await startRegistration({ optionsJSON: options });
+            await api.verifyRegistration({ response, challengeId, name: passkeyName });
+            await refreshAuthStatus(false);
+          }}
+          onAssignPasskey={async (passkeyId, input) => {
+            await api.assignPasskeyToUser(passkeyId, input);
+            await refreshAuthStatus(false);
           }}
         />
       )}

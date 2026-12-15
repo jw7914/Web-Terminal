@@ -200,6 +200,20 @@ export function createTerminalServer(options = {}) {
   app.post('/api/auth/register/verify', async (req, res, next) => {
     try {
       const result = await authManager.finishRegistration(req, res, req.body || {});
+      if (result.createdNewUser && result.user?.role === 'member') {
+        sandboxManager.ensureUserWorkspaceDir(result.user.username);
+        let sandboxReady = false;
+        try {
+          const dockerStatus = await sandboxManager.getDockerStatus();
+          if (dockerStatus.available) {
+            await sandboxManager.ensureUserContainer(result.user.username);
+            sandboxReady = true;
+          }
+        } catch {
+          sandboxReady = false;
+        }
+        result.sandboxReady = sandboxReady;
+      }
       res.json(result);
     } catch (err) {
       next(err);
@@ -391,6 +405,27 @@ export function createTerminalServer(options = {}) {
       }
       const result = await sandboxManager.restartUserContainer(target.username);
       res.json({ ok: true, status: result.status });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/passkeys/:id/assign', requireAdmin, async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const result = authManager.assignPasskeyToUser(req.params.id, {
+        username: body.username,
+        displayName: body.displayName,
+        role: body.role || 'member',
+      });
+      if (result.user.role === 'member') {
+        sandboxManager.ensureUserWorkspaceDir(result.user.username);
+      }
+      res.json({
+        ok: true,
+        user: result.user,
+        passkey: result.passkey,
+      });
     } catch (err) {
       next(err);
     }

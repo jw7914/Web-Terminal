@@ -7,10 +7,12 @@ import type {
 import type {
   AdminUserRecord,
   AdminUsersResponse,
+  AssignPasskeyInput,
   AuthStatus,
   CreatedUserInvite,
   CreateSessionInput,
   CreateUserInviteInput,
+  CurrentUserInfo,
   DiffScope,
   DiffSummaryResponse,
   FileDiffResponse,
@@ -22,6 +24,7 @@ import type {
   InviteCodeResponse,
   InvitePreviewResponse,
   PasskeyInfo,
+  RegisterNewUserInput,
   ServicesResponse,
   SessionInfo,
   SystemInfo,
@@ -144,7 +147,7 @@ export const api = {
     request<AuthStatus>('/api/auth/status', undefined, { suppressUnauthorized: true }),
 
   getRegisterOptions: (
-    body: { setupCode?: string; name?: string },
+    body: { setupCode?: string; name?: string; newUser?: RegisterNewUserInput },
     opts?: RequestOptions
   ): Promise<{ options: PublicKeyCredentialCreationOptionsJSON; challengeId: string }> =>
     request<{ options: PublicKeyCredentialCreationOptionsJSON; challengeId: string }>(
@@ -159,8 +162,18 @@ export const api = {
   verifyRegistration: (
     body: { response: RegistrationResponseJSON; challengeId: string; name?: string },
     opts?: RequestOptions
-  ): Promise<{ ok: boolean; passkey: PasskeyInfo }> =>
-    request<{ ok: boolean; passkey: PasskeyInfo }>(
+  ): Promise<{
+    ok: boolean;
+    passkey: PasskeyInfo;
+    user?: CurrentUserInfo;
+    createdNewUser?: boolean;
+  }> =>
+    request<{
+      ok: boolean;
+      passkey: PasskeyInfo;
+      user?: CurrentUserInfo;
+      createdNewUser?: boolean;
+    }>(
       '/api/auth/register/verify',
       {
         method: 'POST',
@@ -499,6 +512,18 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({}),
+      }
+    ),
+
+  assignPasskeyToUser: (
+    passkeyId: string,
+    input: AssignPasskeyInput
+  ): Promise<{ ok: boolean; user: CurrentUserInfo; passkey: PasskeyInfo }> =>
+    request<{ ok: boolean; user: CurrentUserInfo; passkey: PasskeyInfo }>(
+      `/api/admin/passkeys/${encodeURIComponent(passkeyId)}/assign`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
       }
     ),
 };

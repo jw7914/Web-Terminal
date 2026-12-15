@@ -9,6 +9,13 @@ export interface CurrentUserInfo {
   role: UserRole;
 }
 
+export interface AdminUserPasskeySummary {
+  id: string;
+  name: string;
+  createdAt: string | number;
+  lastUsedAt: string | number | null;
+}
+
 export interface AdminUserRecord {
   id: string;
   username: string;
@@ -16,11 +23,24 @@ export interface AdminUserRecord {
   role: UserRole;
   disabled: boolean;
   passkeyCount: number;
+  passkeys?: AdminUserPasskeySummary[];
   sessionCount: number;
   containerStatus: SandboxContainerStatus | null;
   workspaceDir: string | null;
   createdAt: string;
   lastLoginAt: string | null;
+}
+
+export interface RegisterNewUserInput {
+  username: string;
+  displayName?: string;
+  role?: UserRole;
+}
+
+export interface AssignPasskeyInput {
+  username: string;
+  displayName?: string;
+  role?: UserRole;
 }
 
 export interface AdminInviteRecord {

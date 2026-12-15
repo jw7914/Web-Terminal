@@ -745,13 +745,20 @@ export class AuthManager {
   }
 
   _formatAdminUser(user) {
+    const userPasskeys = this.state.passkeys.filter((p) => p.userId === user.id);
     return {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
       role: user.role,
       disabled: Boolean(user.disabled),
-      passkeyCount: this._countUserPasskeys(user.id),
+      passkeyCount: userPasskeys.length,
+      passkeys: userPasskeys.map((pk) => ({
+        id: pk.id,
+        name: pk.name,
+        createdAt: pk.createdAt,
+        lastUsedAt: pk.lastUsedAt ?? null,
+      })),
       createdAt: user.createdAt,
       lastLoginAt: user.lastLoginAt ?? null,
     };
@@ -1165,7 +1172,7 @@ export class AuthManager {
 
   // --- WebAuthn Registration ---
 
-  async startRegistration(req, res, { setupCode, name } = {}) {
+  async startRegistration(req, res, { setupCode, name, newUser } = {}) {
     this._syncFromDisk();
     this._pruneExpiredInvites();
 
@@ -1174,13 +1181,57 @@ export class AuthManager {
     const matchedCode = this._matchRegistrationCode(setupCode);
 
     let authorizedBy = null;
+    let mode = null;
+    let newUserSpec = null;
     let targetUserId = null;
     let targetUserName = 'admin';
     let targetDisplayName = 'Terminal Admin';
     let inviteId = null;
     let invitePreview = null;
 
-    if (matchedCode?.kind === 'userInvite') {
+    if (newUser !== undefined && newUser !== null) {
+      if (!ctx.authenticated || !ctx.user) {
+        throw Object.assign(new Error('Authentication required'), { statusCode: 401 });
+      }
+      if (ctx.user.role !== 'admin') {
+        throw Object.assign(new Error('Admin privileges required to create a new user'), {
+          statusCode: 403,
+        });
+      }
+      if (typeof newUser !== 'object') {
+        throw Object.assign(new Error('Invalid newUser payload'), { statusCode: 400 });
+      }
+      const cleanUsername = validateUsername(newUser.username);
+      const cleanRole = validateRole(newUser.role, 'member');
+      const cleanDisplayName = sanitizeDisplayName(newUser.displayName, cleanUsername);
+
+      if (this.state.users.some((u) => u.username === cleanUsername)) {
+        throw Object.assign(new Error(`Username "${cleanUsername}" already exists`), {
+          statusCode: 409,
+        });
+      }
+      if (
+        this.state.invites.some(
+          (inv) => inv.type === 'user' && inv.username === cleanUsername && this._isInviteActive(inv)
+        )
+      ) {
+        throw Object.assign(
+          new Error(`An active invite for username "${cleanUsername}" already exists`),
+          { statusCode: 409 }
+        );
+      }
+
+      authorizedBy = 'adminCreateUser';
+      mode = 'admin-create-user';
+      newUserSpec = {
+        username: cleanUsername,
+        displayName: cleanDisplayName,
+        role: cleanRole,
+      };
+      targetUserId = ctx.user.id;
+      targetUserName = cleanUsername;
+      targetDisplayName = cleanDisplayName;
+    } else if (matchedCode?.kind === 'userInvite') {
       authorizedBy = 'userInvite';
       inviteId = matchedCode.invite.id;
       targetUserName = matchedCode.invite.username;
@@ -1237,7 +1288,7 @@ export class AuthManager {
     });
 
     const excludeList =
-      authorizedBy === 'userInvite'
+      authorizedBy === 'userInvite' || mode === 'admin-create-user'
         ? this.state.passkeys
         : this.state.passkeys.filter((pk) => !targetUserId || pk.userId === targetUserId);
 
@@ -1266,6 +1317,8 @@ export class AuthManager {
       rpId,
       origin,
       authorizedBy,
+      mode,
+      newUser: newUserSpec,
       targetUserId,
       inviteId,
       setupCodeSource: matchedCode?.source || null,
@@ -1296,7 +1349,36 @@ export class AuthManager {
     this._pruneExpiredInvites();
 
     let matchedInvite = null;
-    if (record.authorizedBy === 'session') {
+    if (record.mode === 'admin-create-user') {
+      const ctx = this.getAuthContext(req);
+      if (!ctx.authenticated || !ctx.user) {
+        throw Object.assign(new Error('Authentication required'), { statusCode: 401 });
+      }
+      if (ctx.user.role !== 'admin') {
+        throw Object.assign(new Error('Admin privileges required to create a new user'), {
+          statusCode: 403,
+        });
+      }
+      const targetUsername = record.newUser?.username;
+      if (!targetUsername) {
+        throw Object.assign(new Error('Invalid registration challenge'), { statusCode: 400 });
+      }
+      if (this.state.users.some((u) => u.username === targetUsername)) {
+        throw Object.assign(new Error(`Username "${targetUsername}" is already registered`), {
+          statusCode: 409,
+        });
+      }
+      if (
+        this.state.invites.some(
+          (inv) => inv.type === 'user' && inv.username === targetUsername && this._isInviteActive(inv)
+        )
+      ) {
+        throw Object.assign(
+          new Error(`An active invite for username "${targetUsername}" already exists`),
+          { statusCode: 409 }
+        );
+      }
+    } else if (record.authorizedBy === 'session') {
       const ctx = this.getAuthContext(req);
       if (!ctx.authenticated || !ctx.user || ctx.user.id !== record.targetUserId) {
         throw Object.assign(new Error('Authentication required'), { statusCode: 401 });
@@ -1364,8 +1446,21 @@ export class AuthManager {
 
     const nowIso = new Date().toISOString();
     let targetUser = null;
+    let createdNewUser = false;
 
-    if (record.authorizedBy === 'userInvite' && matchedInvite) {
+    if (record.mode === 'admin-create-user' && record.newUser) {
+      targetUser = {
+        id: `usr_${crypto.randomBytes(6).toString('hex')}`,
+        username: record.newUser.username,
+        displayName: record.newUser.displayName || record.newUser.username,
+        role: record.newUser.role,
+        disabled: false,
+        createdAt: nowIso,
+        lastLoginAt: null,
+      };
+      this.state.users.push(targetUser);
+      createdNewUser = true;
+    } else if (record.authorizedBy === 'userInvite' && matchedInvite) {
       targetUser = {
         id: `usr_${crypto.randomBytes(6).toString('hex')}`,
         username: matchedInvite.username,
@@ -1377,6 +1472,7 @@ export class AuthManager {
       };
       this.state.users.push(targetUser);
       this.state.invites = this.state.invites.filter((inv) => inv.id !== matchedInvite.id);
+      createdNewUser = true;
     } else if (record.authorizedBy === 'deviceInvite' && matchedInvite) {
       targetUser = this.state.users.find((u) => u.id === matchedInvite.targetUserId);
       if (targetUser) targetUser.lastLoginAt = nowIso;
@@ -1411,18 +1507,21 @@ export class AuthManager {
       backedUp: Boolean(credentialBackedUp),
       name: chosenName,
       createdAt: nowIso,
-      lastUsedAt: nowIso,
+      lastUsedAt: record.mode === 'admin-create-user' ? null : nowIso,
     };
 
     this.state.passkeys.push(newPasskey);
     this._removeSetupCodeFile();
     this._persistState();
 
-    // Set session cookie when unauthenticated OR when registering a new user account via userInvite.
-    // When an already-authenticated user adds a backup passkey to their own account, keep their current
-    // passkey session intact so revoking the backup passkey won't accidentally log them out!
+    // Set session cookie when unauthenticated OR when registering a new user via userInvite.
+    // NEVER overwrite an admin's session cookie when creating a passkey for a new user via admin-create-user,
+    // and never overwrite an authenticated user's session when adding a backup passkey.
     const existingCtx = this.getAuthContext(req);
-    if (!existingCtx.session || record.authorizedBy === 'userInvite') {
+    if (
+      record.mode !== 'admin-create-user' &&
+      (!existingCtx.session || record.authorizedBy === 'userInvite')
+    ) {
       this.setSessionCookie(req, res, {
         passkeyId: newPasskey.id,
         passkeyName: newPasskey.name,
@@ -1441,6 +1540,7 @@ export class AuthManager {
         backedUp: newPasskey.backedUp,
       },
       user: toPublicCurrentUser(targetUser),
+      ...(createdNewUser ? { createdNewUser: true } : {}),
     };
   }
 

@@ -2884,6 +2884,299 @@ async function runTests() {
       }
     });
 
+    await test('Admin can register a passkey directly as a new sandboxed OS user (newUser) and assign existing passkeys via POST /api/admin/passkeys/:id/assign', async () => {
+      // Build a real ES256 attestationType="none" WebAuthn registration response
+      function buildNoneRegistrationResponse({ challenge, origin, rpId }) {
+        const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+        const jwk = publicKey.export({ format: 'jwk' });
+        const x = Buffer.from(jwk.x, 'base64url');
+        const y = Buffer.from(jwk.y, 'base64url');
+        const credId = crypto.randomBytes(16);
+        const rpIdHash = crypto.createHash('sha256').update(rpId, 'utf8').digest();
+        const flags = Buffer.from([0x45]); // UP | UV | AT
+        const signCount = Buffer.alloc(4);
+        const aaguid = Buffer.alloc(16);
+        const credIdLen = Buffer.alloc(2);
+        credIdLen.writeUInt16BE(credId.length, 0);
+        const coseKey = Buffer.concat([
+          Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]),
+          x,
+          Buffer.from([0x22, 0x58, 0x20]),
+          y,
+        ]);
+        const authData = Buffer.concat([rpIdHash, flags, signCount, aaguid, credIdLen, credId, coseKey]);
+        const authDataLenHdr =
+          authData.length < 256
+            ? Buffer.from([0x58, authData.length])
+            : Buffer.from([0x59, (authData.length >> 8) & 0xff, authData.length & 0xff]);
+        const attestationObject = Buffer.concat([
+          Buffer.from([0xa3, 0x63]),
+          Buffer.from('fmt', 'utf8'),
+          Buffer.from([0x64]),
+          Buffer.from('none', 'utf8'),
+          Buffer.from([0x67]),
+          Buffer.from('attStmt', 'utf8'),
+          Buffer.from([0xa0, 0x68]),
+          Buffer.from('authData', 'utf8'),
+          authDataLenHdr,
+          authData,
+        ]);
+        const clientDataJSON = Buffer.from(
+          JSON.stringify({
+            type: 'webauthn.create',
+            challenge,
+            origin,
+            crossOrigin: false,
+          }),
+          'utf8'
+        );
+        const idB64 = credId.toString('base64url');
+        return {
+          id: idB64,
+          rawId: idB64,
+          type: 'public-key',
+          response: {
+            clientDataJSON: clientDataJSON.toString('base64url'),
+            attestationObject: attestationObject.toString('base64url'),
+            transports: ['internal'],
+          },
+          clientExtensionResults: {},
+        };
+      }
+
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-newuser-reg-'));
+      const workspacesDir = path.join(dir, 'workspaces');
+      const nowIso = new Date().toISOString();
+      const secret = crypto.randomBytes(32).toString('hex');
+
+      fs.writeFileSync(
+        path.join(dir, 'auth.json'),
+        JSON.stringify(
+          {
+            version: 2,
+            sessionSecret: secret,
+            users: [
+              {
+                id: 'admin',
+                username: 'admin',
+                displayName: 'Admin',
+                role: 'admin',
+                disabled: false,
+                createdAt: nowIso,
+                lastLoginAt: nowIso,
+              },
+              {
+                id: 'usr_member1',
+                username: 'member1',
+                displayName: 'Member 1',
+                role: 'member',
+                disabled: false,
+                createdAt: nowIso,
+                lastLoginAt: nowIso,
+              },
+            ],
+            passkeys: [
+              {
+                id: 'pk-admin-main',
+                userId: 'admin',
+                publicKey: Buffer.from('a1').toString('base64url'),
+                counter: 1,
+                transports: ['internal'],
+                deviceType: 'multiDevice',
+                backedUp: true,
+                name: 'Admin Main',
+                createdAt: nowIso,
+                lastUsedAt: nowIso,
+              },
+              {
+                id: 'pk-admin-extra',
+                userId: 'admin',
+                publicKey: Buffer.from('a2').toString('base64url'),
+                counter: 1,
+                transports: ['internal'],
+                deviceType: 'singleDevice',
+                backedUp: false,
+                name: 'Extra Device',
+                createdAt: nowIso,
+                lastUsedAt: nowIso,
+              },
+              {
+                id: 'pk-member1',
+                userId: 'usr_member1',
+                publicKey: Buffer.from('m1').toString('base64url'),
+                counter: 1,
+                transports: ['internal'],
+                deviceType: 'singleDevice',
+                backedUp: false,
+                name: 'Member Key',
+                createdAt: nowIso,
+                lastUsedAt: nowIso,
+              },
+            ],
+            invites: [],
+            setupCode: null,
+          },
+          null,
+          2
+        ),
+        { mode: 0o600 }
+      );
+
+      const states = new Map();
+      const mockSandbox = new SandboxManager({
+        workspacesDir,
+        agyBin: 'false',
+        runner: async (_bin, args) => {
+          if (args[0] === 'info') return { stdout: '29.1.0\n', stderr: '' };
+          if (args[0] === 'inspect') {
+            const cname = args[args.length - 1];
+            const st = states.get(cname);
+            if (!st) throw new Error(`No such object: ${cname}`);
+            return { stdout: `${st}\n`, stderr: '' };
+          }
+          if (args[0] === 'run') {
+            const nameIdx = args.indexOf('--name');
+            states.set(args[nameIdx + 1], 'running');
+            return { stdout: 'cid-alex\n', stderr: '' };
+          }
+          return { stdout: '', stderr: '' };
+        },
+      });
+
+      const srv = createTerminalServer({
+        dataDir: dir,
+        authRequired: true,
+        autoCreateDefault: false,
+        token: '',
+        mongoUri: '',
+        rpId: 'localhost',
+        origin: 'http://localhost',
+        sandboxManager: mockSandbox,
+      });
+      await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+      const port = srv.server.address().port;
+      const base = `http://127.0.0.1:${port}`;
+
+      const adminCookie = `wt_session=${encodeURIComponent(
+        srv.authManager.createSessionToken({
+          passkeyId: 'pk-admin-main',
+          passkeyName: 'Admin Main',
+          userId: 'admin',
+        })
+      )}`;
+      const memberCookie = `wt_session=${encodeURIComponent(
+        srv.authManager.createSessionToken({
+          passkeyId: 'pk-member1',
+          passkeyName: 'Member Key',
+          userId: 'usr_member1',
+        })
+      )}`;
+
+      try {
+        // 1. Non-admin member attempting newUser MUST be rejected with 403
+        const memberAttempt = await fetch(`${base}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Sneaky',
+            newUser: { username: 'sneaky', displayName: 'Sneaky', role: 'member' },
+          }),
+        });
+        assert.equal(memberAttempt.status, 403);
+
+        // 2. Authenticated admin starts registration for a new sandboxed member user `alex`
+        const optRes = await fetch(`${base}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Alex Laptop',
+            newUser: { username: 'alex', displayName: 'Alex', role: 'member' },
+          }),
+        });
+        assert.equal(optRes.status, 200);
+        const optBody = await optRes.json();
+        assert.equal(optBody.options.user.name, 'alex');
+        assert.equal(optBody.options.user.displayName, 'Alex');
+
+        const regResponse = buildNoneRegistrationResponse({
+          challenge: optBody.options.challenge,
+          origin: 'http://localhost',
+          rpId: 'localhost',
+        });
+
+        const verifyRes = await fetch(`${base}/api/auth/register/verify`, {
+          method: 'POST',
+          headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            challengeId: optBody.challengeId,
+            name: 'Alex Laptop',
+            response: regResponse,
+          }),
+        });
+        assert.equal(verifyRes.status, 200);
+        const verifyBody = await verifyRes.json();
+        assert.equal(verifyBody.ok, true);
+        assert.equal(verifyBody.createdNewUser, true);
+        assert.equal(verifyBody.user?.username, 'alex');
+        assert.equal(verifyBody.user?.role, 'member');
+        assert.equal(verifyBody.sandboxReady, true);
+
+        // Verify admin's wt_session cookie was NOT overwritten
+        const setCookieHeader = verifyRes.headers.get('set-cookie') || '';
+        assert.ok(
+          !setCookieHeader.includes('wt_session='),
+          `Admin wt_session cookie must not be overwritten, got: ${setCookieHeader}`
+        );
+
+        // Workspace dir & container were provisioned for alex
+        assert.equal(fs.existsSync(path.join(workspacesDir, 'alex')), true);
+        assert.equal(states.get('wt-sandbox-alex'), 'running');
+
+        // Duplicate username rejected with 409
+        const dupRes = await fetch(`${base}/api/auth/register/options`, {
+          method: 'POST',
+          headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            newUser: { username: 'alex', role: 'member' },
+          }),
+        });
+        assert.equal(dupRes.status, 409);
+
+        // 3. GET /api/admin/users includes passkeys array without publicKey
+        const usersList = await (
+          await fetch(`${base}/api/admin/users`, { headers: { Cookie: adminCookie } })
+        ).json();
+        const adminEntry = usersList.users.find((u) => u.id === 'admin');
+        assert.equal(adminEntry.passkeyCount, 2);
+        assert.equal(adminEntry.passkeys.length, 2);
+        assert.equal('publicKey' in adminEntry.passkeys[0], false);
+
+        // 4. POST /api/admin/passkeys/:id/assign rejects non-admins (403) and lets admin move pk-admin-extra -> casey
+        const memberAssignRes = await fetch(`${base}/api/admin/passkeys/pk-admin-extra/assign`, {
+          method: 'POST',
+          headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'casey', displayName: 'Casey', role: 'member' }),
+        });
+        assert.equal(memberAssignRes.status, 403);
+
+        const adminAssignRes = await fetch(`${base}/api/admin/passkeys/pk-admin-extra/assign`, {
+          method: 'POST',
+          headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'casey', displayName: 'Casey', role: 'member' }),
+        });
+        assert.equal(adminAssignRes.status, 200);
+        const assigned = await adminAssignRes.json();
+        assert.equal(assigned.ok, true);
+        assert.equal(assigned.user.username, 'casey');
+        assert.equal(assigned.user.role, 'member');
+        assert.equal(assigned.passkey.id, 'pk-admin-extra');
+        assert.equal(fs.existsSync(path.join(workspacesDir, 'casey')), true);
+      } finally {
+        await srv.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     console.log(`\nAll ${passed} backend tests passed!`);
   } finally {
     try {

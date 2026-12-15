@@ -16,6 +16,9 @@ import {
   Loader2,
   CheckCircle2,
   Link2,
+  Box,
+  Shield,
+  UserPlus,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AuthStatus, InviteCodeResponse, PasskeyInfo } from '../types';
@@ -25,13 +28,19 @@ import { formatPasskeyError } from '../utils/passkey';
 interface PasskeysModalProps {
   open: boolean;
   authStatus: AuthStatus;
+  isAdmin?: boolean;
+  onOpenUsersModal?: () => void;
   onClose: () => void;
   onPasskeysChanged: () => Promise<void> | void;
 }
 
+const USERNAME_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
+
 export const PasskeysModal: React.FC<PasskeysModalProps> = ({
   open,
   authStatus,
+  isAdmin = false,
+  onOpenUsersModal,
   onClose,
   onPasskeysChanged,
 }) => {
@@ -41,6 +50,11 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Add passkey form
+  const [registerTarget, setRegisterTarget] = useState<'sandbox' | 'self'>(
+    isAdmin ? 'sandbox' : 'self'
+  );
+  const [sandboxUsername, setSandboxUsername] = useState('');
+  const [sandboxDisplayName, setSandboxDisplayName] = useState('');
   const [newName, setNewName] = useState('');
   const [adding, setAdding] = useState(false);
 
@@ -70,13 +84,16 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
     if (open) {
       setError(null);
       setSuccessMsg(null);
+      setRegisterTarget(isAdmin ? 'sandbox' : 'self');
+      setSandboxUsername('');
+      setSandboxDisplayName('');
       setNewName('');
       setInvite(null);
       setCopiedInvite(false);
       setCopiedInviteLink(false);
       void loadPasskeys();
     }
-  }, [open, loadPasskeys]);
+  }, [open, isAdmin, loadPasskeys]);
 
   useEffect(() => {
     if (!open) return;
@@ -92,12 +109,61 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
 
   if (!open) return null;
 
+  const creatingSandboxUser = isAdmin && registerTarget === 'sandbox';
+  const normalizedSandboxUsername = sandboxUsername.trim().toLowerCase();
+  const sandboxUsernameInvalid =
+    normalizedSandboxUsername.length > 0 && !USERNAME_RE.test(normalizedSandboxUsername);
+
   const handleAddPasskey = async (e: React.FormEvent) => {
     e.preventDefault();
-    const resolvedName = newName.trim() || `Device ${passkeys.length + 1}`;
-    setAdding(true);
     setError(null);
     setSuccessMsg(null);
+
+    if (creatingSandboxUser) {
+      if (!USERNAME_RE.test(normalizedSandboxUsername)) {
+        setError(
+          'Username must be 2–32 characters, start with a lowercase letter or digit, and use only a-z, 0-9, hyphens, or underscores.'
+        );
+        return;
+      }
+      const resolvedDisplay = sandboxDisplayName.trim() || normalizedSandboxUsername;
+      const resolvedName = newName.trim() || `${resolvedDisplay} Passkey`;
+      setAdding(true);
+
+      try {
+        const { options, challengeId } = await api.getRegisterOptions({
+          name: resolvedName,
+          newUser: {
+            username: normalizedSandboxUsername,
+            displayName: resolvedDisplay,
+            role: 'member',
+          },
+        });
+        const response = await startRegistration({ optionsJSON: options });
+        const verified = await api.verifyRegistration({
+          response,
+          challengeId,
+          name: resolvedName,
+        });
+        const createdUsername = verified.user?.username || normalizedSandboxUsername;
+        setSandboxUsername('');
+        setSandboxDisplayName('');
+        setNewName('');
+        setSuccessMsg(
+          `Created sandboxed user @${createdUsername}! Sign out and sign in with that passkey to open their isolated container.`
+        );
+        await loadPasskeys();
+        await onPasskeysChanged();
+      } catch (err) {
+        setError(formatPasskeyError(err, 'Failed to register passkey for sandboxed user.'));
+      } finally {
+        setAdding(false);
+      }
+      return;
+    }
+
+    const resolvedName = newName.trim() || `Device ${passkeys.length + 1}`;
+    setAdding(true);
 
     try {
       const { options, challengeId } = await api.getRegisterOptions({ name: resolvedName });
@@ -354,42 +420,182 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
 
           {/* Section 2: Add Passkey (This Device) */}
           <section className="rounded-xl bg-[#0f172a] border border-[#2d3540] p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-[#60a5fa]" />
-              <h3 className="text-[13px] font-semibold text-[#f1f5f9]">
-                Add Passkey (This Device)
-              </h3>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#60a5fa]" />
+                <h3 className="text-[13px] font-semibold text-[#f1f5f9]">
+                  Add Passkey (This Device)
+                </h3>
+              </div>
+              {isAdmin && (
+                <div
+                  data-testid="passkey-target-toggle"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-[#1b2028] border border-[#2d3540]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegisterTarget('sandbox');
+                      setError(null);
+                    }}
+                    data-testid="passkey-mode-sandbox"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      creatingSandboxUser
+                        ? 'bg-[#0069ff] text-white shadow-sm'
+                        : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                    }`}
+                  >
+                    <Box className="w-3 h-3" />
+                    New Sandboxed OS User
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegisterTarget('self');
+                      setError(null);
+                    }}
+                    data-testid="passkey-mode-self"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      !creatingSandboxUser
+                        ? 'bg-[#0069ff] text-white shadow-sm'
+                        : 'text-[#94a3b8] hover:text-[#e2e8f0]'
+                    }`}
+                  >
+                    <Shield className="w-3 h-3" />
+                    My Admin Account
+                  </button>
+                </div>
+              )}
             </div>
-            <form onSubmit={handleAddPasskey} className="flex items-center gap-2">
-              <input
-                type="text"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Passkey name (e.g. Backup Key)"
-                maxLength={64}
-                disabled={adding}
-                data-testid="add-passkey-name-input"
-                className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#1b2028] border border-[#2d3540] text-[13px] text-[#f1f5f9] placeholder:text-[#64748b] focus:outline-none focus:border-[#0069ff] disabled:opacity-60"
-              />
-              <button
-                type="submit"
-                disabled={adding || !authStatus.isSecureOrigin}
-                data-testid="add-passkey-btn"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] active:bg-[#0059d6] disabled:opacity-50 text-white text-[12.5px] font-semibold shadow-sm transition-colors shrink-0"
-              >
-                {adding ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Adding...
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-3.5 h-3.5" />
-                    Add Passkey
-                  </>
-                )}
-              </button>
-            </form>
+
+            {creatingSandboxUser ? (
+              <form onSubmit={handleAddPasskey} className="space-y-3">
+                <p className="text-[11.5px] text-[#94a3b8] leading-relaxed">
+                  Register a passkey on this device to spin up a brand-new Docker-sandboxed member
+                  account and isolated <code className="font-mono text-[#cbd5e1]">/workspace</code>.
+                  You stay signed in as Admin.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="sandbox-passkey-username"
+                      className="block text-[11px] font-medium text-[#94a3b8]"
+                    >
+                      Username <span className="text-red-400">*</span>
+                    </label>
+                    <input
+                      id="sandbox-passkey-username"
+                      type="text"
+                      value={sandboxUsername}
+                      onChange={(e) => setSandboxUsername(e.target.value.toLowerCase())}
+                      placeholder="e.g. alex"
+                      maxLength={32}
+                      disabled={adding}
+                      data-testid="sandbox-passkey-username-input"
+                      className={`w-full px-3 py-2 rounded-lg bg-[#1b2028] border text-[13px] font-mono text-[#f1f5f9] placeholder:text-[#64748b] focus:outline-none disabled:opacity-60 ${
+                        sandboxUsernameInvalid
+                          ? 'border-red-500/60 focus:border-red-400'
+                          : 'border-[#2d3540] focus:border-[#0069ff]'
+                      }`}
+                    />
+                    <p
+                      className={`text-[10px] ${
+                        sandboxUsernameInvalid ? 'text-red-300' : 'text-[#64748b]'
+                      }`}
+                    >
+                      2–32 chars: a-z, 0-9, - or _
+                    </p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="sandbox-passkey-displayname"
+                      className="block text-[11px] font-medium text-[#94a3b8]"
+                    >
+                      Display Name <span className="text-[#64748b]">(optional)</span>
+                    </label>
+                    <input
+                      id="sandbox-passkey-displayname"
+                      type="text"
+                      value={sandboxDisplayName}
+                      onChange={(e) => setSandboxDisplayName(e.target.value)}
+                      placeholder="e.g. Alex Chen"
+                      maxLength={64}
+                      disabled={adding}
+                      data-testid="sandbox-passkey-displayname-input"
+                      className="w-full px-3 py-2 rounded-lg bg-[#1b2028] border border-[#2d3540] text-[13px] text-[#f1f5f9] placeholder:text-[#64748b] focus:outline-none focus:border-[#0069ff] disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Device label (optional, e.g. Friend Laptop)"
+                    maxLength={64}
+                    disabled={adding}
+                    data-testid="add-passkey-name-input"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#1b2028] border border-[#2d3540] text-[13px] text-[#f1f5f9] placeholder:text-[#64748b] focus:outline-none focus:border-[#0069ff] disabled:opacity-60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={
+                      adding ||
+                      !authStatus.isSecureOrigin ||
+                      !USERNAME_RE.test(normalizedSandboxUsername)
+                    }
+                    data-testid="add-passkey-btn"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] active:bg-[#0059d6] disabled:opacity-50 disabled:cursor-not-allowed text-white text-[12.5px] font-semibold shadow-sm transition-colors shrink-0"
+                  >
+                    {adding ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Creating...
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="w-3.5 h-3.5" />
+                        Create Sandboxed User
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleAddPasskey} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Passkey name (e.g. Backup Key)"
+                  maxLength={64}
+                  disabled={adding}
+                  data-testid="add-passkey-name-input"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#1b2028] border border-[#2d3540] text-[13px] text-[#f1f5f9] placeholder:text-[#64748b] focus:outline-none focus:border-[#0069ff] disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={adding || !authStatus.isSecureOrigin}
+                  data-testid="add-passkey-btn"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] active:bg-[#0059d6] disabled:opacity-50 text-white text-[12.5px] font-semibold shadow-sm transition-colors shrink-0"
+                >
+                  {adding ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Adding...
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Passkey
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
           </section>
 
           {/* Section 3: Generate Device Invite Code */}
@@ -399,13 +605,32 @@ export const PasskeysModal: React.FC<PasskeysModalProps> = ({
                 <div className="flex items-center gap-2">
                   <Ticket className="w-4 h-4 text-[#60a5fa]" />
                   <h3 className="text-[13px] font-semibold text-[#f1f5f9]">
-                    Enroll Another Device
+                    Add another device to your account
                   </h3>
                 </div>
                 <p className="text-[11.5px] text-[#94a3b8] mt-1">
-                  Create a single-use 15-minute invite code to register a passkey from another
-                  browser or phone.
+                  Create a single-use 15-minute invite link or code to register a passkey from
+                  another browser or phone.
                 </p>
+                {isAdmin && (
+                  <p className="text-[11px] text-[#64748b] mt-1">
+                    Inviting a friend? Use{' '}
+                    {onOpenUsersModal ? (
+                      <button
+                        type="button"
+                        onClick={onOpenUsersModal}
+                        data-testid="passkeys-open-users-link"
+                        className="text-[#60a5fa] hover:text-[#93c5fd] underline underline-offset-2 font-medium"
+                      >
+                        Users
+                      </button>
+                    ) : (
+                      <span className="text-[#94a3b8] font-medium">Users</span>
+                    )}{' '}
+                    in the sidebar or <span className="text-[#94a3b8]">New Sandboxed OS User</span>{' '}
+                    above.
+                  </p>
+                )}
               </div>
             </div>
 

@@ -20,8 +20,17 @@ import {
   Link2,
   Clock,
   Shield,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { copyTextToClipboard, formatTimestamp } from '../utils/format';
+import { formatPasskeyError } from '../utils/passkey';
+
+export interface AdminUserPasskeySummary {
+  id: string;
+  name: string;
+  createdAt: string | number;
+  lastUsedAt: string | number | null;
+}
 
 export interface AdminUserRecord {
   id: string;
@@ -30,6 +39,7 @@ export interface AdminUserRecord {
   role: 'admin' | 'member';
   disabled: boolean;
   passkeyCount: number;
+  passkeys?: AdminUserPasskeySummary[];
   sessionCount: number;
   containerStatus: 'running' | 'exited' | 'missing' | 'unavailable' | null;
   workspaceDir: string | null;
@@ -69,6 +79,8 @@ export interface CreatedUserInvite {
 export interface UsersModalProps {
   open: boolean;
   currentUserId: string | null;
+  currentPasskeyId?: string;
+  isSecureOrigin?: boolean;
   onClose: () => void;
   onLoad: () => Promise<AdminUsersResponse>;
   onCreateInvite: (input: {
@@ -84,11 +96,33 @@ export interface UsersModalProps {
   ) => Promise<void>;
   onDeleteUser: (userId: string) => Promise<void>;
   onRestartSandbox: (userId: string) => Promise<void>;
+  onRegisterNewUserPasskey?: (input: {
+    username: string;
+    displayName: string;
+    role: 'admin' | 'member';
+    passkeyName: string;
+  }) => Promise<void>;
+  onAssignPasskey?: (
+    passkeyId: string,
+    input: { username: string; displayName?: string; role?: 'admin' | 'member' }
+  ) => Promise<void>;
 }
 
 const USERNAME_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 const DEFAULT_SETUP_HINT =
   'sudo usermod -aG docker $USER && systemctl --user restart terminal-gui.service';
+
+function suggestUsernameFromPasskeyName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '')
+    .replace(/-+$/, '')
+    .slice(0, 32);
+  if (cleaned.length >= 2) return cleaned;
+  return cleaned ? `${cleaned}1` : 'member';
+}
 
 function getInitials(displayName: string, username: string): string {
   const source = (displayName || username || '?').trim();
@@ -153,6 +187,8 @@ function getContainerStatusMeta(status: AdminUserRecord['containerStatus']): {
 export const UsersModal: React.FC<UsersModalProps> = ({
   open,
   currentUserId,
+  currentPasskeyId,
+  isSecureOrigin = true,
   onClose,
   onLoad,
   onCreateInvite,
@@ -160,6 +196,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
   onUpdateUser,
   onDeleteUser,
   onRestartSandbox,
+  onRegisterNewUserPasskey,
+  onAssignPasskey,
 }) => {
   const [data, setData] = useState<AdminUsersResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -172,6 +210,7 @@ export const UsersModal: React.FC<UsersModalProps> = ({
   const [role, setRole] = useState<'admin' | 'member'>('member');
   const [expiresInHours, setExpiresInHours] = useState<number>(24);
   const [creatingInvite, setCreatingInvite] = useState(false);
+  const [registeringUserPasskey, setRegisteringUserPasskey] = useState(false);
   const [createdInvite, setCreatedInvite] = useState<CreatedUserInvite | null>(null);
 
   // Copy feedback states
@@ -185,6 +224,10 @@ export const UsersModal: React.FC<UsersModalProps> = ({
   const [restartingUserId, setRestartingUserId] = useState<string | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [splittingPasskeyId, setSplittingPasskeyId] = useState<string | null>(null);
+  const [splitUsername, setSplitUsername] = useState('');
+  const [splitDisplayName, setSplitDisplayName] = useState('');
+  const [assigningPasskeyId, setAssigningPasskeyId] = useState<string | null>(null);
 
   const onLoadRef = useRef(onLoad);
   onLoadRef.current = onLoad;
@@ -221,6 +264,9 @@ export const UsersModal: React.FC<UsersModalProps> = ({
       setCopiedCode(false);
       setCopiedLink(false);
       setCopiedHint(false);
+      setSplittingPasskeyId(null);
+      setSplitUsername('');
+      setSplitDisplayName('');
       void loadData();
     }
   }, [open, loadData]);
@@ -281,6 +327,83 @@ export const UsersModal: React.FC<UsersModalProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to create invite');
     } finally {
       setCreatingInvite(false);
+    }
+  };
+
+  const handleRegisterNewUserPasskey = async () => {
+    if (!onRegisterNewUserPasskey) return;
+    if (!USERNAME_RE.test(normalizedUsername)) {
+      setError(
+        'Username must be 2–32 characters, start with a lowercase letter or digit, and use only a-z, 0-9, hyphens, or underscores.'
+      );
+      return;
+    }
+
+    setRegisteringUserPasskey(true);
+    setError(null);
+    setSuccessMsg(null);
+    setCreatedInvite(null);
+
+    const resolvedDisplay = displayName.trim() || normalizedUsername;
+    try {
+      await onRegisterNewUserPasskey({
+        username: normalizedUsername,
+        displayName: resolvedDisplay,
+        role,
+        passkeyName: `${resolvedDisplay} Passkey`,
+      });
+      setUsername('');
+      setDisplayName('');
+      setRole('member');
+      setSuccessMsg(
+        role === 'member'
+          ? `Registered passkey & created sandboxed user @${normalizedUsername}! Sign out and sign in with that passkey to open their isolated container.`
+          : `Registered passkey & created admin user @${normalizedUsername}.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(formatPasskeyError(err, 'Failed to register passkey for new user.'));
+    } finally {
+      setRegisteringUserPasskey(false);
+    }
+  };
+
+  const startSplitPasskey = (pk: AdminUserPasskeySummary) => {
+    setSplittingPasskeyId(pk.id);
+    setSplitUsername(suggestUsernameFromPasskeyName(pk.name));
+    setSplitDisplayName(pk.name);
+    setError(null);
+    setSuccessMsg(null);
+  };
+
+  const handleConfirmSplitPasskey = async (pk: AdminUserPasskeySummary) => {
+    if (!onAssignPasskey) return;
+    const normalized = splitUsername.trim().toLowerCase();
+    if (!USERNAME_RE.test(normalized)) {
+      setError(
+        'Username must be 2–32 characters, start with a lowercase letter or digit, and use only a-z, 0-9, hyphens, or underscores.'
+      );
+      return;
+    }
+
+    setAssigningPasskeyId(pk.id);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      await onAssignPasskey(pk.id, {
+        username: normalized,
+        displayName: splitDisplayName.trim() || normalized,
+        role: 'member',
+      });
+      setSplittingPasskeyId(null);
+      setSplitUsername('');
+      setSplitDisplayName('');
+      setSuccessMsg(`Moved passkey "${pk.name}" to new sandboxed user @${normalized}!`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to move passkey to sandboxed user');
+    } finally {
+      setAssigningPasskeyId(null);
     }
   };
 
@@ -650,7 +773,9 @@ export const UsersModal: React.FC<UsersModalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={creatingInvite || !USERNAME_RE.test(normalizedUsername)}
+                  disabled={
+                    creatingInvite || registeringUserPasskey || !USERNAME_RE.test(normalizedUsername)
+                  }
                   data-testid="create-user-invite-btn"
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0069ff] hover:bg-[#0080ff] active:bg-[#0059d6] disabled:opacity-50 disabled:cursor-not-allowed text-white text-[12.5px] font-semibold shadow-sm transition-colors"
                 >
@@ -667,6 +792,43 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                   )}
                 </button>
               </div>
+
+              {onRegisterNewUserPasskey && (
+                <div className="pt-2.5 border-t border-[#1e293b] flex items-center justify-between gap-3 flex-wrap">
+                  <span className="text-[11px] text-[#94a3b8]">
+                    Setting up someone on this device right now?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={
+                      registeringUserPasskey ||
+                      creatingInvite ||
+                      !isSecureOrigin ||
+                      !USERNAME_RE.test(normalizedUsername)
+                    }
+                    onClick={() => void handleRegisterNewUserPasskey()}
+                    data-testid="register-user-passkey-btn"
+                    title={
+                      !isSecureOrigin
+                        ? 'Passkey registration requires HTTPS or localhost'
+                        : 'Register a passkey on this device and create this user immediately'
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#031b4e] hover:bg-[#0a255e] border border-[#0069ff]/50 disabled:opacity-50 disabled:cursor-not-allowed text-[#e2e8f0] hover:text-white text-[12px] font-semibold transition-colors"
+                  >
+                    {registeringUserPasskey ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Registering Passkey...
+                      </>
+                    ) : (
+                      <>
+                        <KeyRound className="w-3.5 h-3.5 text-[#60a5fa]" />
+                        Register Passkey for New Sandboxed User (This Device)
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </form>
 
             {/* Generated Invite Card */}
@@ -971,6 +1133,118 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      {/* Extra Admin Passkeys: 1-click split to Sandboxed User */}
+                      {user.role === 'admin' &&
+                        onAssignPasskey &&
+                        Array.isArray(user.passkeys) &&
+                        user.passkeys.length > 1 && (
+                          <div
+                            data-testid={`admin-user-passkeys-${user.username}`}
+                            className="pt-2 border-t border-[#1e293b] space-y-1.5"
+                          >
+                            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#64748b]">
+                              Passkeys on @{user.username}
+                            </div>
+                            <ul className="space-y-1.5">
+                              {user.passkeys.map((pk) => {
+                                const isCurrentPk = pk.id === currentPasskeyId;
+                                const isSplitting = splittingPasskeyId === pk.id;
+                                const isAssigning = assigningPasskeyId === pk.id;
+                                const normalizedSplit = splitUsername.trim().toLowerCase();
+
+                                return (
+                                  <li
+                                    key={pk.id}
+                                    data-testid={`admin-passkey-row-${pk.id}`}
+                                    className="rounded-lg bg-[#0b1220] border border-[#243041] px-2.5 py-2 space-y-2"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <KeyRound className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />
+                                        <span className="text-[12px] font-medium text-[#e2e8f0] truncate">
+                                          {pk.name}
+                                        </span>
+                                        {isCurrentPk && (
+                                          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-[#15cd72]/15 text-[#4ade80] border border-[#15cd72]/35">
+                                            Current
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {!isCurrentPk && !isSplitting && (
+                                        <button
+                                          type="button"
+                                          disabled={isAssigning}
+                                          onClick={() => startSplitPasskey(pk)}
+                                          data-testid={`split-passkey-${pk.id}`}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#1b2028] hover:bg-[#0069ff]/20 border border-[#2d3540] hover:border-[#0080ff]/50 text-[11px] font-medium text-[#93c5fd] hover:text-white transition-colors shrink-0"
+                                        >
+                                          <ArrowRightLeft className="w-3 h-3" />
+                                          Move to Sandboxed User
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {isSplitting && (
+                                      <div
+                                        data-testid={`split-passkey-form-${pk.id}`}
+                                        className="flex items-center gap-2 flex-wrap pt-1 border-t border-[#1e293b]"
+                                      >
+                                        <input
+                                          type="text"
+                                          value={splitUsername}
+                                          onChange={(e) =>
+                                            setSplitUsername(e.target.value.toLowerCase())
+                                          }
+                                          placeholder="username"
+                                          maxLength={32}
+                                          disabled={isAssigning}
+                                          data-testid={`split-passkey-username-${pk.id}`}
+                                          className="w-32 px-2 py-1 rounded bg-[#1b2028] border border-[#2d3540] font-mono text-[11.5px] text-[#f1f5f9] focus:outline-none focus:border-[#0069ff]"
+                                        />
+                                        <input
+                                          type="text"
+                                          value={splitDisplayName}
+                                          onChange={(e) => setSplitDisplayName(e.target.value)}
+                                          placeholder="Display name"
+                                          maxLength={64}
+                                          disabled={isAssigning}
+                                          data-testid={`split-passkey-displayname-${pk.id}`}
+                                          className="flex-1 min-w-[110px] px-2 py-1 rounded bg-[#1b2028] border border-[#2d3540] text-[11.5px] text-[#f1f5f9] focus:outline-none focus:border-[#0069ff]"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            isAssigning || !USERNAME_RE.test(normalizedSplit)
+                                          }
+                                          onClick={() => void handleConfirmSplitPasskey(pk)}
+                                          data-testid={`confirm-split-passkey-${pk.id}`}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0069ff] hover:bg-[#0080ff] disabled:opacity-50 text-white text-[11px] font-semibold transition-colors"
+                                        >
+                                          {isAssigning ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <Box className="w-3 h-3" />
+                                          )}
+                                          Create Sandbox
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isAssigning}
+                                          onClick={() => setSplittingPasskeyId(null)}
+                                          className="px-2 py-1 rounded bg-[#1b2028] hover:bg-[#262d38] border border-[#2d3540] text-[11px] text-[#94a3b8] hover:text-white transition-colors"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                        )}
 
                       {/* Inline Action Strip */}
                       {(user.role === 'member' || !isSelf) && (
