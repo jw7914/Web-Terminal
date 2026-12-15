@@ -2788,11 +2788,14 @@ async function runTests() {
       }
     });
 
-    await test('SandboxManager bind-mounts agy strictly :ro without host home/.gemini, supports SANDBOX_AGY_BIN=false, and recreates on restartUserContainer', async () => {
+    await test('SandboxManager bind-mounts agy & CA certs strictly :ro without host home/.gemini, supports disabling both, and recreates on restartUserContainer', async () => {
       const agyTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'termocean-agy-sandbox-'));
       const fakeAgyBin = path.join(agyTestDir, 'fake-agy');
+      const fakeCaCert = path.join(agyTestDir, 'ca-certificates.crt');
       fs.writeFileSync(fakeAgyBin, '#!/bin/sh\necho fake-agy\n', { mode: 0o755 });
+      fs.writeFileSync(fakeCaCert, '-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n');
       const realAgyBin = fs.realpathSync(fakeAgyBin);
+      const realCaCert = fs.realpathSync(fakeCaCert);
       const wsRoot = path.join(agyTestDir, 'workspaces');
 
       const calls = [];
@@ -2819,10 +2822,11 @@ async function runTests() {
       };
 
       try {
-        // 1. With agyBin configured
+        // 1. With agyBin and caCertFile configured
         const smWithAgy = new SandboxManager({
           workspacesDir: wsRoot,
           agyBin: fakeAgyBin,
+          caCertFile: fakeCaCert,
           runner,
         });
         const status1 = await smWithAgy.getDockerStatus({ refresh: true });
@@ -2842,6 +2846,7 @@ async function runTests() {
         assert.deepEqual(mounts1, [
           `${sebWs}:/workspace:rw`,
           `${realAgyBin}:/usr/local/bin/agy:ro`,
+          `${realCaCert}:/etc/ssl/certs/ca-certificates.crt:ro`,
         ]);
         // Never mount host /home/ or .gemini or .config
         assert.ok(
@@ -2850,8 +2855,9 @@ async function runTests() {
           ),
           `Unexpected host mount in sandbox: ${JSON.stringify(mounts1)}`
         );
-        // Must isolate HOME=/workspace
+        // Must isolate HOME=/workspace and set SSL_CERT_FILE
         assert.ok(runArgs1.includes('HOME=/workspace'));
+        assert.ok(runArgs1.includes('SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt'));
 
         // 2. restartUserContainer recreates container (rm -f then run)
         calls.length = 0;
@@ -2861,24 +2867,30 @@ async function runTests() {
         const rerunIdx = calls.findIndex((a) => a[0] === 'run');
         assert.ok(rmIdx !== -1 && rerunIdx > rmIdx, 'Expected rm -f followed by docker run on restart');
 
-        // 3. SANDBOX_AGY_BIN=false disables the bind-mount cleanly
+        // 3. agyBin: 'false' and caCertFile: 'false' disable both bind-mounts cleanly
         calls.length = 0;
         states.clear();
-        const smNoAgy = new SandboxManager({
+        const smDisabled = new SandboxManager({
           workspacesDir: wsRoot,
           agyBin: 'false',
+          caCertFile: 'false',
           runner,
         });
-        const status2 = await smNoAgy.getDockerStatus({ refresh: true });
+        const status2 = await smDisabled.getDockerStatus({ refresh: true });
         assert.equal(status2.agyShared, false);
 
-        await smNoAgy.ensureUserContainer('seb');
+        await smDisabled.ensureUserContainer('seb');
         const runArgs2 = calls.find((a) => a[0] === 'run');
         const mounts2 = [];
         for (let i = 0; i < runArgs2.length; i += 1) {
           if (runArgs2[i] === '-v') mounts2.push(runArgs2[i + 1]);
         }
         assert.deepEqual(mounts2, [`${sebWs}:/workspace:rw`]);
+        assert.equal(
+          runArgs2.includes('SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt'),
+          false,
+          'SSL_CERT_FILE must not be passed when caCertFile is disabled'
+        );
       } finally {
         fs.rmSync(agyTestDir, { recursive: true, force: true });
       }

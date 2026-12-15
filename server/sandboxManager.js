@@ -60,7 +60,7 @@ function isDockerUnavailableError(err) {
   );
 }
 
-const DISABLED_AGY_VALUES = new Set(['false', 'none', 'off', 'disabled']);
+const DISABLED_TOGGLE_VALUES = new Set(['false', 'none', 'off', 'disabled']);
 
 function expandUserPath(rawPath) {
   if (rawPath === '~') return os.homedir();
@@ -70,7 +70,7 @@ function expandUserPath(rawPath) {
   return path.resolve(rawPath);
 }
 
-function tryResolveExecutableFile(candidatePath) {
+function tryResolveRegularFile(candidatePath, { requireExecutable = false } = {}) {
   if (typeof candidatePath !== 'string') return null;
   const trimmed = candidatePath.trim();
   if (!trimmed || trimmed.includes('\0')) return null;
@@ -80,7 +80,7 @@ function tryResolveExecutableFile(candidatePath) {
     const realPath = fs.realpathSync(expanded);
     const st = fs.statSync(realPath);
     if (!st.isFile()) return null;
-    fs.accessSync(realPath, fs.constants.X_OK);
+    fs.accessSync(realPath, requireExecutable ? fs.constants.X_OK : fs.constants.R_OK);
     return realPath;
   } catch {
     return null;
@@ -95,10 +95,10 @@ export function resolveAgyBinary(configuredPath) {
   if (typeof configuredPath === 'string') {
     const trimmed = configuredPath.trim();
     if (trimmed) {
-      if (DISABLED_AGY_VALUES.has(trimmed.toLowerCase())) {
+      if (DISABLED_TOGGLE_VALUES.has(trimmed.toLowerCase())) {
         return null;
       }
-      return tryResolveExecutableFile(trimmed);
+      return tryResolveRegularFile(trimmed, { requireExecutable: true });
     }
   }
 
@@ -107,7 +107,33 @@ export function resolveAgyBinary(configuredPath) {
     '/usr/local/bin/agy',
   ];
   for (const candidate of candidates) {
-    const resolved = tryResolveExecutableFile(candidate);
+    const resolved = tryResolveRegularFile(candidate, { requireExecutable: true });
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+export function resolveCaCertFile(configuredPath) {
+  if (configuredPath === false) {
+    return null;
+  }
+
+  if (typeof configuredPath === 'string') {
+    const trimmed = configuredPath.trim();
+    if (trimmed) {
+      if (DISABLED_TOGGLE_VALUES.has(trimmed.toLowerCase())) {
+        return null;
+      }
+      return tryResolveRegularFile(trimmed);
+    }
+  }
+
+  const candidates = [
+    '/etc/ssl/certs/ca-certificates.crt',
+    '/etc/pki/tls/certs/ca-bundle.crt',
+  ];
+  for (const candidate of candidates) {
+    const resolved = tryResolveRegularFile(candidate);
     if (resolved) return resolved;
   }
   return null;
@@ -132,6 +158,7 @@ export class SandboxManager {
     pidsLimit = process.env.SANDBOX_PIDS_LIMIT || '256',
     dockerBin = process.env.DOCKER_BIN || 'docker',
     agyBin,
+    caCertFile,
     runner = null,
   } = {}) {
     this.workspacesDir = path.resolve(String(workspacesDir));
@@ -141,6 +168,7 @@ export class SandboxManager {
     this.pidsLimit = String(pidsLimit || '256').trim();
     this.dockerBin = String(dockerBin || 'docker').trim();
     this.agyBinPath = resolveAgyBinary(agyBin ?? process.env.SANDBOX_AGY_BIN);
+    this.caCertFile = resolveCaCertFile(caCertFile ?? process.env.SANDBOX_CA_CERT_FILE);
     this.runner = typeof runner === 'function' ? runner : null;
 
     this._dockerStatusCache = null;
@@ -346,6 +374,16 @@ export class SandboxManager {
     if (this.agyBinPath) {
       // Mount ONLY the standalone agy binary read-only; never mount host ~/.gemini or ~/.config
       runArgs.push('-v', `${this.agyBinPath}:/usr/local/bin/agy:ro`);
+    }
+
+    if (this.caCertFile) {
+      // Mount public system root CA bundle read-only so TLS (agy, curl, git, node) works even on minimal base images
+      runArgs.push(
+        '-v',
+        `${this.caCertFile}:/etc/ssl/certs/ca-certificates.crt:ro`,
+        '-e',
+        'SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt'
+      );
     }
 
     runArgs.push(
