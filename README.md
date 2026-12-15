@@ -8,7 +8,7 @@ A self-hosted, DigitalOcean-inspired web terminal control panel built with Node.
 - **Collapsible Telemetry Sidebar** — DigitalOcean-inspired sidebar (`Alt+B` or `Ctrl+Shift+B`) showing live CPU, RAM, disk, and load average metrics alongside host OS and network details.
 - **Dark Console Top Bar** — Clean dark charcoal chrome (`#1b2028`) with a sidebar toggle, drag-to-reorder session tabs, quick Keys helper menu, fullscreen mode, and a right-aligned **Terminal / Files / Diffs / Split** workspace switcher.
 - **Quick Service Switcher (Flame UI)** — Optional collapsible **Services** card in the left telemetry sidebar wired to a Flame UI instance (`FLAME_API_URL`), showing pinned homelab services with live online/degraded/offline health dots, latency tooltips, `Current` host badge, automatic background refresh, and a direct link to the Flame dashboard.
-- **Drag-and-Drop Terminal Split Views** — Drag any session tab, sidebar item, or split pane header over the terminal workspace to split **Left**, **Right**, **Top**, or **Bottom**, **Swap Panes**, toggle horizontal/vertical orientation, and resize panes (`20%–80%`, double-click divider to reset `50/50`).
+- **Tmux-Style Multi-Pane Terminal Splits & Drag-and-Drop** — Arbitrarily nest horizontal and vertical terminal splits (up to **8 live panes**), apply 6 one-click layout presets (`Single`, `2 Columns`, `2 Rows`, `3 Columns`, `Main + Stack`, `2×2 Grid`), drag any session tab, sidebar item, or pane header onto any pane's **Left / Right / Top / Bottom / Center** drop zone, resize any divider (`15%–85%`, double-click to reset `50/50`), equalize splits proportionally, zoom/unzoom any pane non-destructively, persist layouts in `localStorage`, and drive everything with keyboard shortcuts (`Alt+Shift+D/S/Z/E`, `Alt+Arrow*`).
 - **Files & Diffs Explorer (`git` & `jj`)** — Browse host directories with breadcrumbs, filename filtering, hidden-file toggling, syntax-highlighted inline code editing with pre-save format verification, syntax linting (JSON, JS/TS/TSX, Bash, Python, TOML, YAML, XML/SVG, CSS), pre-save diff preview, and conflict detection, rendered Markdown preview, sandboxed Image/SVG preview, and live `tail -f` log streaming; traverse working-tree changes or commit history across `git` and Jujutsu (`jj`) repos in Unified or Side-by-Side diff modes with interactive stage/unstage/hunk/discard/branch/commit/pull/push actions and keyboard shortcuts.
 - **Resizable Terminal + Files/Diffs Split Pane** — Keep a live interactive shell on the left and the Files or Diffs explorer on the right with a draggable divider (`25%–75%`) and instant one-click expand/close.
 - **MongoDB Session Persistence** — Persists terminal sessions (names, working directories, scrollback history, tab order, and exited status) to MongoDB so sessions automatically restore across server restarts, with graceful in-memory fallback when MongoDB is unavailable.
@@ -33,17 +33,20 @@ When `FLAME_API_URL` is configured, a collapsible **Services** card appears dire
 
 ![Telemetry sidebar with inline Flame Services card and live health indicators](./docs/screenshots/service-switcher.png)
 
-### 3. Drag-and-Drop Terminal Split Views
+### 3. Tmux-Style Multi-Pane Splits & Drag-and-Drop
 
-Drag any terminal tab from the top bar, session row from the sidebar, or grip handle on an active split pane header over the terminal workspace to display VS Code-style drop zones:
+Split your terminal workspace recursively into up to **8 live nested panes** with full `localStorage` layout persistence:
 
-- **Left / Right edges** — Open a horizontal side-by-side terminal split (**Split Left** / **Split Right**)
-- **Top / Bottom edges** — Open a vertical stacked terminal split (**Split Top** / **Split Bottom**)
-- **Center** — Focus the dragged session in the target pane (**Open Here**) or **Swap Panes** when dragging between active split panes
+- **One-click Layout Presets & Pane Actions**: Open the **Layouts** menu in the top bar to switch between **Single Pane**, **2 Columns**, **2 Rows**, **3 Columns**, **Main + Stack (`1 | 2/3`)**, and **2×2 Grid**, run **Equalize Splits** for proportional sizing, or toggle **Zoom Pane** (non-destructively maximizes the focused pane while keeping your split tree intact).
+- **Per-Pane Headers & Drag-and-Drop**: Every pane header displays its index (`#1`, `#2`, `#3`…), quick **Split Right**, **Split Down**, **Zoom/Unzoom**, and **Close** buttons, plus a draggable grip handle. Drag any session tab, sidebar item, or pane header onto any pane's **Left / Right / Top / Bottom** edge to split that pane, or onto its **Center** to **Open Here** or **Swap Panes**.
+- **Resizable Dividers & Keyboard Shortcuts**: Drag any horizontal or vertical divider (`15%–85%`, double-click to reset `50/50`, or use arrows/`Home`/`0`), and navigate or split from the keyboard without colliding with `tmux`'s `Ctrl+B`:
+  - `Alt+Shift+D` — Split focused pane right
+  - `Alt+Shift+S` — Split focused pane down
+  - `Alt+Shift+Z` — Zoom / unzoom focused pane
+  - `Alt+Shift+E` — Equalize all split ratios proportionally
+  - `Alt+ArrowLeft / Right / Up / Down` — Move focus spatially across panes
 
-Once split, drag the center divider (or focus it and use arrow keys, `Home`, or `0`) to resize between `20%–80%`, double-click to reset `50/50`, or click the orientation icon in the pane header to switch between horizontal and vertical splits.
-
-![Drag-and-drop split terminal views with live drop zone preview](./docs/screenshots/drag-drop-terminal-split.png)
+![Tmux-style 3-pane Main + Stack nested terminal split layout](./docs/screenshots/drag-drop-terminal-split.png)
 
 ### 4. Files Explorer & Syntax-Highlighted Viewer
 
